@@ -2,7 +2,7 @@ import React, { useState, useEffect } from "react";
 import { Table, Column } from "@/src/components/ui/Table";
 import { Button } from "@/src/components/ui/Button";
 import { Select } from "@/src/components/ui/Select";
-import { Settings, RotateCcw, ArrowDownToLine, FileText, Upload } from "lucide-react";
+import { Settings, RotateCcw, ArrowDownToLine, FileText, Upload, Loader2 } from "lucide-react";
 import { mockApi } from "@/src/lib/mockData";
 import { toast } from "@/src/components/ui/Toast";
 import { exportToExcel } from "@/src/lib/exportUtils";
@@ -11,6 +11,14 @@ import { Modal } from "@/src/components/ui/Modal";
 import { useNavigate } from "react-router-dom";
 import { ImportDeductionModal } from "./ImportDeductionModal";
 import { getInsuranceCategories } from "@/src/lib/insuranceCategoryStore";
+import { GenerateDeductionDrawer } from "./GenerateDeductionDrawer";
+import { 
+  getGenerationState, 
+  subscribeGenerationState, 
+  startDeductionGeneration, 
+  isTaskGenerated,
+  GenerationProgressState 
+} from "@/src/lib/deductionGenerationStore";
 
 // --- Types ---
 interface TaskSummary {
@@ -40,23 +48,43 @@ export default function DeductionDetails() {
   // Selection
   const [selectedRowKeys, setSelectedRowKeys] = useState<string[]>([]);
   
-  // Modal
+  // Modal & Drawer States
   const [isMergeModalOpen, setIsMergeModalOpen] = useState(false);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
+  const [isGenerateDrawerOpen, setIsGenerateDrawerOpen] = useState(false);
+  const [generationState, setGenerationState] = useState<GenerationProgressState>(getGenerationState);
 
   useEffect(() => {
     loadTasks();
+    let prevGenerating = false;
+    const unsub = subscribeGenerationState((st) => {
+      setGenerationState(st);
+      if (prevGenerating && !st.isGenerating) {
+        loadTasks();
+      }
+      prevGenerating = st.isGenerating;
+    });
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
+    const handleTaskUpdated = () => {
+      loadTasks();
+    };
+    window.addEventListener("task_updated", handleTaskUpdated);
+    return () => window.removeEventListener("task_updated", handleTaskUpdated);
   }, []);
 
   const loadTasks = () => {
     setTimeout(() => {
       const allTasks = mockApi.getTasks(1, 1000).data;
       const allTemplates = mockApi.getTemplates();
-      // "扣减明细" lists deduction management tasks
+      // "扣减明细" lists deduction management tasks that have generated deduction details
       const validTasks = allTasks.filter(t => 
         (t.templateId === "TPL_GZ_YB" || t.templateId === "TPL_DED" || t.templateId === "TPL_DED_CUSTOM" || t.isDeductionOnly || t.isManual) && 
         t.status === "END" && 
-        !t.parentId
+        !t.parentId &&
+        (isTaskGenerated(t.id) || t.isManual || t.isDeductionOnly)
       );
       
       const viewedIds = JSON.parse(localStorage.getItem("viewed_deduction_tasks") || "[]");
@@ -111,6 +139,29 @@ export default function DeductionDetails() {
 
       setTasks(Object.values(groups));
     }, 300);
+  };
+
+  const handleOpenGenerateDrawer = () => {
+    if (generationState.isGenerating) {
+      toast("当前有在途的生成任务正在执行，请等待完成", "info");
+      return;
+    }
+    setIsGenerateDrawerOpen(true);
+  };
+
+  const handleConfirmGenerate = async (selectedTaskIds: string[]) => {
+    setIsGenerateDrawerOpen(false);
+    const count = selectedTaskIds.length;
+    // 常驻 Toast 提示
+    toast(`有${count}条任务正在生成扣减明细。`, "loading", 0, "deduction-gen-toast");
+    try {
+      await startDeductionGeneration(selectedTaskIds);
+      // 完成后更新常驻 Toast 为已完成提示，并自动刷新
+      toast("已完成扣减明细生成。", "success", 3000, "deduction-gen-toast");
+      loadTasks();
+    } catch (err: any) {
+      toast(err.message || "生成失败", "error", 3000, "deduction-gen-toast");
+    }
   };
 
   const handleView = (id: string) => {
@@ -307,16 +358,6 @@ export default function DeductionDetails() {
            <h2 className="text-base font-semibold text-slate-800">医保扣减清单</h2>
            <div className="flex items-center space-x-2.5">
               <Button
-                variant="primary"
-                size="sm"
-                onClick={handleOpenImportUpdate}
-                className="gap-1.5"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                <span>导入更新</span>
-              </Button>
-              
-              <Button
                 variant="outline"
                 size="sm"
                 onClick={handleNavigateToImportRecords}
@@ -329,12 +370,41 @@ export default function DeductionDetails() {
               <Button
                 variant="outline"
                 size="sm"
-                onClick={handleMergeDownloadClick}
+                onClick={handleOpenImportUpdate}
                 className="gap-1.5 text-[#1677ff] border-blue-200 hover:bg-blue-50"
               >
-                <ArrowDownToLine className="w-3.5 h-3.5 text-[#1677ff]" />
+                <Upload className="w-3.5 h-3.5 text-[#1677ff]" />
+                <span>导入更新</span>
+              </Button>
+
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleMergeDownloadClick}
+                className="gap-1.5 text-slate-700 hover:text-blue-600 hover:border-blue-300"
+              >
+                <ArrowDownToLine className="w-3.5 h-3.5" />
                 <span>合并下载</span>
               </Button>
+
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={handleOpenGenerateDrawer}
+                disabled={generationState.isGenerating}
+                className="gap-1.5"
+                title={generationState.isGenerating ? "生成进行中，请稍候" : "生成扣减明细"}
+              >
+                {generationState.isGenerating ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>生成中...</span>
+                  </>
+                ) : (
+                  <span>生成扣减明细</span>
+                )}
+              </Button>
+
               <button 
                 className="text-slate-400 hover:text-slate-600 p-1.5 rounded hover:bg-slate-100 transition-colors flex items-center justify-center cursor-pointer" 
                 onClick={() => setIsColumnSettingsOpen(true)}
@@ -420,6 +490,12 @@ export default function DeductionDetails() {
         onSuccess={() => {
           loadTasks();
         }}
+      />
+      <GenerateDeductionDrawer
+        isOpen={isGenerateDrawerOpen}
+        onClose={() => setIsGenerateDrawerOpen(false)}
+        onConfirm={handleConfirmGenerate}
+        isGenerating={generationState.isGenerating}
       />
     </div>
   );

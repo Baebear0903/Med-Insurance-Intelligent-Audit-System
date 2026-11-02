@@ -103,23 +103,6 @@ const INITIAL_TASKS: Task[] = [
   { id: "T_2024_05_GZ_1", parentId: "T_2024_05_GZ", name: "2024年05月广州医保线下反馈核查 - 内科", year: "2024", departmentId: 4, templateId: "TPL_GZ_YB", templateName: "广州医保（线下）反馈", belongingMonth: "2024-05", status: "PUBLISH", creator: "管理员", createTime: "2024-05-01 09:00", updateTime: "2024-05-10 09:00", dueDate: "2024-05-31" },
   
   { id: "T_2024_06_GZ", name: "2024年06月广州医保线下反馈核查", year: "2024", departmentId: 1, templateId: "TPL_GZ_YB", templateName: "广州医保（线下）反馈", belongingMonth: "2024-06", status: "CREATE", creator: "管理员", createTime: "2024-06-01 09:00", updateTime: "2024-06-10 09:00", dueDate: "2024-06-30" },
-  { 
-    id: "T_MANUAL_DEFAULT_01", 
-    name: "其他分类 2024-03 扣减明细", 
-    year: "2024", 
-    departmentId: 1, 
-    templateId: "TPL_DED_CUSTOM", 
-    templateName: "自定义", 
-    belongingMonth: "2024-03", 
-    status: "END", 
-    creator: "管理员", 
-    createTime: "2024-03-25 10:00", 
-    updateTime: "2024-03-25 10:00", 
-    dueDate: "2024-03-31", 
-    businessCategory: "其他分类", 
-    isManual: false, 
-    isDeductionOnly: true 
-  },
 ];
 
 const INITIAL_REPORTS: ReviewRecord[] = INITIAL_TASKS.filter(t => t.parentId).map(t => ({
@@ -580,20 +563,7 @@ export const mockApi = {
          localStorage.setItem(newKey, JSON.stringify(ALL_MOCK_DETAILS[key]));
       });
     } else {
-      let tasksMigrated = false;
-      tasks.forEach((t: Task) => {
-        if (t.businessCategory === "城乡居民补充" || (t.name && t.name.includes("城乡居民补充"))) {
-          t.businessCategory = "其他分类";
-          t.name = t.name.replace("城乡居民补充", "其他分类");
-          t.isManual = false;
-          tasksMigrated = true;
-        }
-      });
-      if (tasksMigrated) {
-        localStorage.setItem("tasks_v27", JSON.stringify(tasks));
-        const demoKey = "task_records_v26_T_MANUAL_DEFAULT_01";
-        localStorage.setItem(demoKey, JSON.stringify(ALL_MOCK_DETAILS["task_records_T_MANUAL_DEFAULT_01"]));
-      }
+      tasks = tasks.filter((t: Task) => t.id !== "T_MANUAL_DEFAULT_01");
     }
 
     // Dynamically calculate parent status based on children before filtering
