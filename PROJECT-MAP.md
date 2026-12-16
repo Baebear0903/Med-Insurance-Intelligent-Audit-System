@@ -14,7 +14,7 @@
 | 任务填报 | `/task-fill-report/departments/index` | `src/pages/task-fill-report/departments/index.tsx` | 系统管理员、医保秘书 | **系统管理员、医保秘书**（医保管理员关闭） |
 | 数据审核 | `/data-review/index` | `src/pages/data-review/index.tsx` | 系统管理员、医保管理员 | 系统管理员、医保管理员 |
 | 院内扣减管理 | `/deduction-management/index` | `src/pages/deduction-management/index.tsx` | 系统管理员、医保管理员 | 系统管理员、医保管理员 |
-| 医保知识 › 医保规则 *(M4 新增)* | `/knowledge/medical-rules/index` | `src/pages/knowledge/medical-rules/index.tsx` *(待建)* | — | 系统管理员、医保管理员 |
+| 医保知识 › 医保规则 | `/knowledge/medical-rules/index` | `src/pages/knowledge/medical-rules/index.tsx` | 系统管理员、医保管理员 | 系统管理员、医保管理员 |
 | 操作指引 | `/operateIns/index` | `src/pages/operateIns/index.tsx` | 全角色 | 全角色 |
 | 配置中心 › 审核模板配置 | `/review-template/index` | `src/pages/review-template/index.tsx` | 系统管理员、医保管理员 | 系统管理员、医保管理员 |
 | 配置中心 › 策略中心 *(已淘汰)* | `/intelligent-fill/index` | `src/pages/intelligent-fill/index.tsx` | 系统管理员、医保管理员 | **M5 下线移除** |
@@ -55,7 +55,7 @@
 | 医保秘书配置 | `src/lib/medicalSecretaryStore.ts` | `medical_secretaries_v4` | 外部门户用户 ↔ 院内分管科室一对多绑定；演示身份另含外科/内科种子可见范围 |
 | 异步解析模拟 | `src/lib/taskParsingStore.ts` | 内存 + 事件同步 | 导入解析中过渡态 |
 | 导入校验记录 | `src/components/ImportRecordsView.tsx`、`DeductionImportRecordsView.tsx` | `task_import_records_v3` 等 | 任务与扣减导入问题数据记录 |
-| 医保规则库 *(M4 新增)* | `src/lib/medicalRuleStore.ts` *(待建)* | `medical_rules_v1`、`medical_rule_categories_v1` | 规则与规则类型草稿/发布/停用存储 |
+| 医保规则库 | `src/lib/medicalRuleStore.ts` | `medical_rules_v1`、`medical_rule_categories_v1` | 规则与规则类型草稿/发布/停用；`npx tsx scripts/verify-m4-rule-library.ts` |
 
 > **铁律**：页面组件禁止直接调用 `localStorage.getItem/setItem("tasks_...")`；所有任务与明细读写必须经过 `src/lib/mockData.ts` 统一封装方法，新增数据结构变更时同步递增 `mock_data_version`。
 
@@ -179,3 +179,5 @@ export interface MedicalRule {
   draftRevision?: { name: string; categoryId: string; description: string; analysisMethod: string };
 }
 ```
+
+实现位于 `src/lib/medicalRuleStore.ts`（类型、脱敏种子、生命周期与筛选纯函数）和 `src/pages/knowledge/medical-rules/index.tsx`。存储键为 `medical_rules_v1`、`medical_rule_categories_v1`。校验脚本为 `scripts/verify-m4-rule-library.ts`。删除会从对应列表移除，统计函数按这两份未删除列表计数；已发布与草稿只统计规则，不计入规则类型。

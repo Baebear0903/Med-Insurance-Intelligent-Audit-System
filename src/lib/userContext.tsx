@@ -58,6 +58,10 @@ function redirectForRole(role: Role, pathname: string, navigate: (path: string) 
     return;
   }
   if (isSecretaryRole(role)) {
+    if (pathname.startsWith("/knowledge")) {
+      navigate("/task-fill-report/departments/index");
+      return;
+    }
     const allowed = onFill || pathname.startsWith("/operateIns");
     if (!allowed) navigate("/task-fill-report/departments/index");
     return;

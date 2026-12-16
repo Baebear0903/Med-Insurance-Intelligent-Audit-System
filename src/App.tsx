@@ -14,6 +14,7 @@ import { MedicalSecretaryConfig } from "@/src/pages/medical-secretary-config/ind
 import { MappingConfig } from "@/src/pages/mapping-config/index";
 import { InsuranceCategoryConfig } from "@/src/pages/insurance-category-config/index";
 import DeductionManagement from "@/src/pages/deduction-management/index";
+import { MedicalRuleLibrary } from "@/src/pages/knowledge/medical-rules/index";
 
 // Hidden
 import { AddReviewTemplate } from "@/src/pages/review-template/add-review-template/index";
@@ -47,6 +48,7 @@ export default function App() {
             <Route path="insurance-category-config/index" element={<InsuranceCategoryConfig />} />
             <Route path="operateIns/index" element={<OperateIns />} />
             <Route path="deduction-management/index" element={<DeductionManagement />} />
+            <Route path="knowledge/medical-rules/index" element={<MedicalRuleLibrary />} />
 
             {/* Hidden Routes */}
             <Route path="task-management/task-list/issue-data/index" element={<IssueData />} />

@@ -123,6 +123,19 @@ export const visibleMenuItems = [
     roles: managementRoles,
   },
   {
+    label: "医保知识",
+    icon: "BookMarked",
+    iconColor: "text-blue-600",
+    roles: managementRoles,
+    children: [
+      {
+        path: "/knowledge/medical-rules/index",
+        label: "医保规则",
+        roles: managementRoles,
+      },
+    ],
+  },
+  {
     path: "/operateIns/index",
     label: "操作指引",
     icon: "BookOpen",
