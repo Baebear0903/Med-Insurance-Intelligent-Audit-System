@@ -6,3 +6,6 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Local-only raw historical requirements & manuals (contain internal references)
+docs/archive/

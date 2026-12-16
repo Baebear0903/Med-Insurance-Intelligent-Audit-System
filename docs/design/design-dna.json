@@ -1,0 +1,408 @@
+{
+  "meta": {
+    "name": "Med-Insurance-Intelligent-Audit-System",
+    "description": "Hospital medical insurance post-audit appeal collaboration & internal deduction management enterprise SaaS prototype design profile.",
+    "source_references": [
+      "src/components/Layout/Header.tsx",
+      "src/components/Layout/Sidebar.tsx",
+      "src/components/Layout/index.tsx",
+      "src/components/ui/Button.tsx",
+      "src/components/ui/Badge.tsx",
+      "src/components/ui/Table.tsx",
+      "src/components/ui/Drawer.tsx",
+      "src/components/ui/Modal.tsx",
+      "src/components/ui/Select.tsx",
+      "src/components/ui/Pagination.tsx",
+      "src/components/ui/Toast.tsx",
+      "src/components/AiReasoningCard.tsx"
+    ],
+    "created_at": "2026-12-16"
+  },
+  "design_system": {
+    "color": {
+      "palette_type": "monochromatic",
+      "primary": {
+        "hex": "#2563EB",
+        "role": "Primary actions (Tailwind blue-600), active pagination, form checkboxes, link actions, header gradient core (#1D4ED8 to #3B82F6)"
+      },
+      "secondary": {
+        "hex": "#4338CA",
+        "role": "Secondary soft emphasis buttons (indigo-100 #E0E7FF surface with indigo-700 #4338CA text)"
+      },
+      "accent": {
+        "hex": "#1677FF",
+        "role": "Interactive control focus rings, selected Select dropdown option text/checkmarks, and crisp active highlights"
+      },
+      "neutral": {
+        "scale": [
+          "#FFFFFF",
+          "#F8FAFC",
+          "#F1F5F9",
+          "#E2E8F0",
+          "#CBD5E1",
+          "#94A3B8",
+          "#64748B",
+          "#475569",
+          "#334155",
+          "#1E293B"
+        ],
+        "usage": "Lightest (#FFFFFF) for cards, sidebar, inputs, drawers and modals; #F8FAFC (slate-50) for main workspace canvas and sticky table headers; #E2E8F0/#CBD5E1 for 1px borders and inputs; #64748B/#475569 for secondary metadata and table headers; #334155/#1E293B (slate-700/800) for primary body copy and headings"
+      },
+      "semantic": {
+        "success": "#16A34A",
+        "warning": "#F97316",
+        "error": "#DC2626",
+        "info": "#2563EB"
+      },
+      "surface": {
+        "background": "#F8FAFC",
+        "card": "#FFFFFF",
+        "elevated": "#FFFFFF"
+      },
+      "contrast_strategy": "dark-on-light dominant with high-contrast slate-800/700 text on white/slate-50 surfaces, paired with a saturated blue-700 to blue-500 top bar for institutional identity"
+    },
+    "typography": {
+      "type_scale": {
+        "display": {
+          "size": "1.5rem",
+          "weight": "700",
+          "line_height": "2rem",
+          "tracking": "-0.01em"
+        },
+        "heading_1": {
+          "size": "1.125rem",
+          "weight": "600",
+          "line_height": "1.75rem",
+          "tracking": "0.025em"
+        },
+        "heading_2": {
+          "size": "1rem",
+          "weight": "700",
+          "line_height": "1.5rem",
+          "tracking": "0"
+        },
+        "heading_3": {
+          "size": "0.875rem",
+          "weight": "600",
+          "line_height": "1.25rem",
+          "tracking": "0"
+        },
+        "body": {
+          "size": "0.875rem",
+          "weight": "400",
+          "line_height": "1.25rem",
+          "tracking": "0"
+        },
+        "body_small": {
+          "size": "0.75rem",
+          "weight": "400",
+          "line_height": "1rem",
+          "tracking": "0"
+        },
+        "caption": {
+          "size": "0.75rem",
+          "weight": "500",
+          "line_height": "1rem",
+          "tracking": "0"
+        },
+        "overline": {
+          "size": "0.75rem",
+          "weight": "600",
+          "line_height": "1rem",
+          "tracking": "0.02em"
+        }
+      },
+      "font_families": {
+        "heading": "ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Microsoft YaHei\", sans-serif",
+        "body": "ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Microsoft YaHei\", sans-serif",
+        "mono": "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+      },
+      "font_style_notes": "System-native Chinese/Latin humanist sans-serif optimized for high-density clinical and medical insurance tables; tabular numeric legibility for amounts, codes, and dates"
+    },
+    "spacing": {
+      "base_unit": "4px",
+      "scale": [
+        "4px",
+        "8px",
+        "12px",
+        "16px",
+        "20px",
+        "24px",
+        "32px"
+      ],
+      "content_density": "compact",
+      "section_rhythm": "Consistent 12px-16px gaps between filter toolbars, KPI cards, and table cards; 16px-24px internal padding for drawers and modals"
+    },
+    "layout": {
+      "grid_system": "Fixed top header (56px / h-14) + outer blue-tinted frame (p-3 bg-blue-50/50) housing a rounded-xl white/slate-50 app shell with collapsible left sidebar (224px w-56 / 64px w-16) and independently scrolling main viewport",
+      "max_content_width": "100% fluid desktop viewport (designed primarily for 1440px-1920px wide clinical workstations)",
+      "columns": "12-column responsive CSS grid for KPI cards and form fields; flex-row split panes for detail drawers (left data/form + right AI analysis panel)",
+      "gutter": "12px-16px (gap-3 / gap-4)",
+      "breakpoints": "Desktop-first (lg >= 1024px, xl >= 1280px, 2xl >= 1536px)",
+      "alignment_tendency": "strict grid"
+    },
+    "shape": {
+      "border_radius": {
+        "small": "4px (rounded — buttons, inputs, badges, pagination)",
+        "medium": "6px-8px (rounded-md / rounded-lg — nav items, tables, dropdowns, toasts)",
+        "large": "12px (rounded-xl — outer app shell, modals, AI reasoning cards)",
+        "pill": "9999px (rounded-full — status dots, AI conclusion tags, icon close buttons)"
+      },
+      "border_usage": "subtle 1px",
+      "divider_style": "1px solid #F1F5F9 (slate-100) for table rows and modal/drawer section headers; 1px solid #E2E8F0 (slate-200) for table outer frames and sticky column shadows"
+    },
+    "elevation": {
+      "shadow_style": "soft diffused",
+      "levels": {
+        "low": "0 1px 2px 0 rgba(0, 0, 0, 0.05) (shadow-xs / shadow-sm on sidebar and cards)",
+        "medium": "0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -4px rgba(0, 0, 0, 0.1) (shadow-lg on app shell, flyouts, toasts, Select popups)",
+        "high": "0 25px 50px -12px rgba(0, 0, 0, 0.25) (shadow-xl / shadow-2xl on modals and drawers over dim backdrop)"
+      },
+      "depth_cues": "overlapping layers"
+    },
+    "iconography": {
+      "style": "outline",
+      "stroke_weight": "1.75px-2px (lucide-react default)",
+      "size_scale": "14px (w-3.5 h-3.5 inline/badge), 16px (w-4 h-4 buttons/controls), 20px (w-5 h-5 nav/header)",
+      "preferred_set": "lucide-react"
+    },
+    "motion": {
+      "easing": "cubic-bezier(0.4, 0, 0.2, 1) (Tailwind transition-colors / transition-all ease-in-out)",
+      "duration_scale": {
+        "micro": "100ms-150ms (hover colors, Select zoom-in)",
+        "normal": "200ms-250ms (modal fade-in, drawer slide-in, chevron rotation)",
+        "macro": "300ms (sidebar collapse/expand width transition)"
+      },
+      "entrance_pattern": "Subtle fade-in for modals/overlays, horizontal slide-in from right for drawers, top slide-in for toasts, height accordion via motion/react for expandable AI cards",
+      "exit_pattern": "Immediate unmount or smooth accordion collapse",
+      "philosophy": "minimal functional"
+    },
+    "components": {
+      "button_style": "4px rounded compact buttons (sm h-8 text-xs, md h-9 text-sm, lg h-10 text-base); solid blue-600 primary, white slate-300 outline, slate-600 ghost, red-600 danger, blue-600 inline link",
+      "input_style": "White background, 1px slate-300 border, 4px radius, blue-400 hover, #1677FF border + soft blue ring on focus; portal-rendered Select popups",
+      "card_style": "Crisp white surface with 1px slate-200 border, rounded-lg or rounded-xl, minimal shadow-xs/shadow-sm",
+      "navigation_pattern": "Top institutional gradient bar (system title + role switcher + reset cache) + collapsible left white sidebar with blue-50/blue-700 active states and collapsed hover flyouts",
+      "modal_style": "Centered rounded-xl white dialog over bg-black/40 backdrop-blur-sm with bordered header and slate-50/50 footer; right-aligned resizable/maximizable Drawer for dense detail inspection",
+      "list_style": "Horizontal-scroll enterprise tables with sticky slate-50 headers, sticky left/right fixed columns, slate-100 row dividers, slate-50 hover, blue-50 selected rows, and right-aligned pagination",
+      "component_notes": "Always reuse primitives in src/components/ui/* (Button, Badge, Table, Drawer, Modal, Select, Pagination, Toast) rather than introducing ad-hoc third-party UI kits"
+    }
+  },
+  "design_style": {
+    "aesthetic": {
+      "mood": [
+        "clinical",
+        "trustworthy",
+        "orderly",
+        "calm",
+        "efficient"
+      ],
+      "visual_metaphor": "Clean digital hospital audit desk and structured medical ledger",
+      "era_influence": "Modern Chinese enterprise medical SaaS (Ant Design / Tailwind utility synthesis)",
+      "genre": "enterprise healthcare SaaS",
+      "personality_traits": [
+        "meticulous",
+        "authoritative",
+        "restrained",
+        "functional"
+      ],
+      "adjectives": [
+        "crisp",
+        "structured",
+        "high-density",
+        "legible",
+        "uncluttered"
+      ]
+    },
+    "visual_language": {
+      "complexity": "moderate",
+      "ornamentation": "subtle accents",
+      "whitespace_usage": "Disciplined breathing room around filter bars and card shells while keeping data tables compact for rapid scanning",
+      "visual_weight_distribution": "Top blue header anchors visual weight; main canvas stays light and neutral so semantic status badges and primary CTAs stand out immediately",
+      "focal_strategy": "distributed interest",
+      "contrast_level": "high for text and status semantics, subtle for structural dividers",
+      "texture_usage": "Flat matte surfaces with minimal backdrop blur only on modal/drawer scrims"
+    },
+    "composition": {
+      "hierarchy_method": "typographic hierarchy",
+      "balance_type": "asymmetric",
+      "flow_direction": "Left-to-right navigation into top-to-bottom filter -> action bar -> table -> pagination flow; left-to-right split inspection inside detail drawers",
+      "grouping_strategy": "White bordered cards and soft slate-50/50 subheaders separate filters, KPI metrics, data tables, and AI analysis sections",
+      "negative_space_role": "Separates functional zones (sidebar, filter bar, table, split drawer panes) without wasting workstation vertical height"
+    },
+    "imagery": {
+      "photo_treatment": "none (data and clinical document driven interface)",
+      "illustration_style": "Minimal lucide-react line icons and Recharts data charts only",
+      "graphic_elements": "Colored 6px status dots inside soft badges, subtle sky-blue Bot icon badge for AI modules",
+      "pattern_usage": "none",
+      "image_shape": "rounded rectangles for document/attachment previews"
+    },
+    "interaction_feel": {
+      "feedback_style": "Immediate top-center Toast feedback (success/error/warning/info/loading) + inline badge updates + explicit confirmation modals for destructive or irreversible transitions",
+      "hover_behavior": "Subtle slate-50 row/item tint, darker blue-700 primary CTA hover, blue-400 border highlight on inputs",
+      "transition_personality": "snappy",
+      "loading_style": "Spinning lucide Loader2 icon inside Toast or inline analysis panel placeholder",
+      "microinteraction_density": "low"
+    },
+    "brand_voice_in_ui": {
+      "tone": "Direct, neutral, clinical-administrative Chinese",
+      "formality": "formal institutional",
+      "cta_style": "direct imperative",
+      "empty_state_approach": "Plain centered slate-400 text ('暂无数据') without whimsical illustrations",
+      "error_tone": "Factual, concise, actionable (explaining exact validation constraint or state block)"
+    }
+  },
+  "visual_effects": {
+    "overview": {
+      "effect_intensity": "none",
+      "performance_tier": "lightweight",
+      "fallback_strategy": "reduce to CSS",
+      "primary_technology": "CSS only"
+    },
+    "background_effects": {
+      "type": "none",
+      "description": "Static linear gradient limited strictly to the 56px top navigation header (blue-700 to blue-500); all workspace surfaces remain flat solid colors",
+      "technology": "CSS linear-gradient",
+      "params": {
+        "color_palette": [
+          "#1D4ED8",
+          "#3B82F6"
+        ],
+        "speed": "0",
+        "density": "0",
+        "opacity": "1",
+        "blend_mode": "normal"
+      }
+    },
+    "particle_systems": {
+      "enabled": false,
+      "type": "custom",
+      "description": "Not used in clinical enterprise workspace",
+      "technology": "none",
+      "params": {
+        "count": "0",
+        "shape": "none",
+        "size_range": "0",
+        "movement_pattern": "none",
+        "color_behavior": "none",
+        "interaction": "none",
+        "spawn_area": "none"
+      }
+    },
+    "3d_elements": {
+      "enabled": false,
+      "type": "abstract-geometry",
+      "description": "Not used",
+      "technology": "none",
+      "params": {
+        "renderer": "none",
+        "lighting": "none",
+        "camera": "none",
+        "materials": "none",
+        "geometry": "none",
+        "post_processing": [],
+        "interaction_model": "none"
+      }
+    },
+    "shader_effects": {
+      "enabled": false,
+      "type": "custom-GLSL",
+      "description": "Not used",
+      "technology": "none",
+      "params": {
+        "uniforms": "none",
+        "vertex_manipulation": "none",
+        "fragment_output": "none",
+        "noise_type": "none",
+        "distortion": "none"
+      }
+    },
+    "scroll_effects": {
+      "parallax": {
+        "enabled": false,
+        "layers": "0",
+        "depth_range": "0",
+        "speed_curve": "none"
+      },
+      "scroll_triggered_animations": {
+        "enabled": false,
+        "trigger_points": "none",
+        "animation_type": "none",
+        "scrub_behavior": "none"
+      },
+      "scroll_morphing": {
+        "enabled": false,
+        "description": "Not used; standard sticky headers and overflow-y-auto panes only"
+      }
+    },
+    "text_effects": {
+      "type": "none",
+      "description": "No decorative text animations",
+      "technology": "none",
+      "params": {
+        "split_strategy": "none",
+        "animation_per_unit": "none",
+        "stagger": "0",
+        "effect_style": "none"
+      }
+    },
+    "cursor_effects": {
+      "enabled": false,
+      "type": "none",
+      "description": "Standard native OS pointer cursors only",
+      "params": {
+        "shape": "default",
+        "size": "0",
+        "blend_mode": "normal",
+        "trail": "false",
+        "interaction_zone": "none"
+      }
+    },
+    "image_effects": {
+      "type": "none",
+      "description": "No decorative image filters or distortions",
+      "technology": "none",
+      "params": {
+        "filter_pipeline": "none",
+        "hover_transform": "none",
+        "reveal_animation": "none",
+        "distortion_type": "none"
+      }
+    },
+    "glassmorphism_neumorphism": {
+      "enabled": true,
+      "style": "frosted-layers",
+      "params": {
+        "blur_radius": "2px-4px (backdrop-blur-[2px] on Drawer scrim, backdrop-blur-sm on Modal scrim and header logo tile)",
+        "transparency": "rgba(15, 23, 42, 0.4) scrim / rgba(255, 255, 255, 0.2) logo tile",
+        "border_treatment": "none on scrim",
+        "shadow_type": "none on scrim",
+        "light_source_angle": "top"
+      }
+    },
+    "canvas_drawings": {
+      "enabled": false,
+      "type": "none",
+      "description": "Charts use SVG-based Recharts rather than custom Canvas",
+      "technology": "none",
+      "params": {
+        "draw_method": "none",
+        "animation_loop": "false",
+        "color_scheme": "none",
+        "responsiveness": "none",
+        "interaction": "none"
+      }
+    },
+    "svg_animations": {
+      "enabled": false,
+      "type": "none",
+      "description": "Only CSS spin on Loader2 loading icons; no decorative SVG path animations",
+      "params": {
+        "animation_method": "CSS animate-spin",
+        "path_morphing": "false",
+        "stroke_animation": "false",
+        "filter_effects": "none"
+      }
+    },
+    "composite_notes": "Pure enterprise medical utility UI built with Tailwind CSS v4 utilities and minimal motion/react accordion transitions. Never introduce dark themes, neon glow, heavy gradients, or decorative motion when implementing new pages (such as Medical Insurance Rule Library or split AI drawer)."
+  }
+}
