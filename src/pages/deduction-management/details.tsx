@@ -17,6 +17,7 @@ import {
   subscribeGenerationState, 
   startDeductionGeneration, 
   isTaskGenerated,
+  loadDeductibleDetailRecords,
   GenerationProgressState 
 } from "@/src/lib/deductionGenerationStore";
 
@@ -80,12 +81,11 @@ export default function DeductionDetails() {
       const allTasks = mockApi.getTasks(1, 1000).data;
       const allTemplates = mockApi.getTemplates();
       // "扣减明细" lists deduction management tasks that have generated deduction details
-      const validTasks = allTasks.filter(t => 
-        (t.templateId === "TPL_GZ_YB" || t.templateId === "TPL_DED" || t.templateId === "TPL_DED_CUSTOM" || t.isDeductionOnly || t.isManual) && 
-        t.status === "END" && 
-        !t.parentId &&
-        (isTaskGenerated(t.id) || t.isManual || t.isDeductionOnly)
-      );
+      const validTasks = allTasks.filter(t => {
+        if (t.parentId || t.status !== "END") return false;
+        if (t.isManual || t.isDeductionOnly || t.templateId === "TPL_DED_CUSTOM" || t.businessCategory === "其他分类") return true;
+        return isTaskGenerated(t.id);
+      });
       
       const viewedIds = JSON.parse(localStorage.getItem("viewed_deduction_tasks") || "[]");
 
@@ -112,13 +112,7 @@ export default function DeductionDetails() {
           };
         }
 
-        const details = mockApi.getTaskDetailRecords(t.id, true);
-        const validDetails = details.filter(d => {
-          if (!d.data) return false;
-          // 排除已标记移除的明细记录（IS_INCLUDED_IN_DEDUCTION === "否" 或 isRemoved === true）
-          if (d.isRemoved || d.data.IS_INCLUDED_IN_DEDUCTION === "否") return false;
-          return d.data.IS_APPEAL === "不申诉" || d.data.IS_APPEAL === "否" || d.data._PROJECT_CLASS || t.isManual || t.isDeductionOnly;
-        }).map(d => d.data);
+        const validDetails = loadDeductibleDetailRecords(t).map(d => d.data).filter(Boolean);
 
         let sumViolation = 0;
         let sumDeduction = 0;
@@ -177,13 +171,10 @@ export default function DeductionDetails() {
 
   const handleMockDownload = (task: TaskSummary) => {
     let allDetails: any[] = [];
+    const knownTasks = mockApi.getTasks(1, 1000).data;
     task.taskIds.forEach(tId => {
-      const details = mockApi.getTaskDetailRecords(tId, true);
-      const validDetails = details.filter(d => {
-        if (!d.data) return false;
-        if (d.isRemoved || d.data.IS_INCLUDED_IN_DEDUCTION === "否") return false;
-        return d.data.IS_APPEAL === "否" || d.data.IS_APPEAL === "不申诉" || d.data._PROJECT_CLASS || task.isManual;
-      }).map(d => ({
+      const source = knownTasks.find(item => item.id === tId) || { id: tId, isManual: task.isManual };
+      const validDetails = loadDeductibleDetailRecords(source).map(d => ({
         ...d.data,
         DEDUCTION_DETAIL_ID: d.data.DEDUCTION_DETAIL_ID || "",
         IS_INCLUDED_IN_DEDUCTION: d.isRemoved || d.data.IS_INCLUDED_IN_DEDUCTION === "否" ? "否" : "是",
@@ -216,13 +207,10 @@ export default function DeductionDetails() {
     const selectedTasks = tasks.filter(t => selectedRowKeys.includes(t.id));
     let allDetails: any[] = [];
     selectedTasks.forEach(task => {
+      const knownTasks = mockApi.getTasks(1, 1000).data;
       task.taskIds.forEach(tId => {
-        const details = mockApi.getTaskDetailRecords(tId, true);
-        const validDetails = details.filter(d => {
-          if (!d.data) return false;
-          if (d.isRemoved || d.data.IS_INCLUDED_IN_DEDUCTION === "否") return false;
-          return d.data.IS_APPEAL === "否" || d.data.IS_APPEAL === "不申诉" || d.data._PROJECT_CLASS || task.isManual;
-        }).map(d => ({
+        const source = knownTasks.find(item => item.id === tId) || { id: tId, isManual: task.isManual };
+        const validDetails = loadDeductibleDetailRecords(source).map(d => ({
           ...d.data,
           DEDUCTION_DETAIL_ID: d.data.DEDUCTION_DETAIL_ID || "",
           IS_INCLUDED_IN_DEDUCTION: d.isRemoved || d.data.IS_INCLUDED_IN_DEDUCTION === "否" ? "否" : "是",

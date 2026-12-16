@@ -27,7 +27,7 @@ import { Select } from "@/src/components/ui/Select";
 import { toast } from "@/src/components/ui/Toast";
 import { Modal } from "@/src/components/ui/Modal";
 import { Drawer } from "@/src/components/ui/Drawer";
-import { mockApi, Task, ReviewTemplate } from "@/src/lib/mockData";
+import { isPublicityTask, mockApi, Task, ReviewTemplate } from "@/src/lib/mockData";
 import { DEPARTMENTS, detailStatusLabel, detailStatusTone, isManagementRole, isSecretaryRole, workflowStatusLabel, workflowStatusTone } from "@/src/lib/constants";
 import { getVisibleDepartmentNames } from "@/src/lib/medicalSecretaryStore";
 import { motion, AnimatePresence } from "motion/react";
@@ -535,7 +535,7 @@ export function FillReportDetail() {
     );
   }
 
-  const isDeductionTask = task?.templateId === "TPL_DED";
+  const isDeductionTask = isPublicityTask(task);
 
   // Dynamic Columns
   const dynamicCols = template.fields

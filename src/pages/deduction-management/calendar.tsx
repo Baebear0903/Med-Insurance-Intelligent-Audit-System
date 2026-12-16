@@ -1,16 +1,16 @@
 import React, { useState, useEffect, useMemo } from "react";
-import { mockApi } from "@/src/lib/mockData";
-import { RefreshCw } from "lucide-react";
+import { isPublicityTask, mockApi } from "@/src/lib/mockData";
+import { Check, RefreshCw } from "lucide-react";
 import { Table, Column } from "@/src/components/ui/Table";
 import { Button } from "@/src/components/ui/Button";
 import { Drawer } from "@/src/components/ui/Drawer";
+import { buildCalendarYearOptions, builtinCalendarCategoryNames } from "@/src/lib/deductionCalendarModel";
 
-import { INITIAL_INSURANCE_CATEGORIES } from "@/src/lib/insuranceCategoryStore";
-
-const CATEGORIES = INITIAL_INSURANCE_CATEGORIES.map(c => c.categoryName);
+const CATEGORIES = builtinCalendarCategoryNames();
 
 export default function DeductionCalendar() {
   const [year, setYear] = useState("2024");
+  const [yearOptions, setYearOptions] = useState<string[]>(() => buildCalendarYearOptions([]));
   const [isLoading, setIsLoading] = useState(false);
   const [tasks, setTasks] = useState<any[]>([]);
 
@@ -29,7 +29,10 @@ export default function DeductionCalendar() {
     setIsLoading(true);
     setTimeout(() => {
       const allTasks = mockApi.getTasks(1, 1000).data;
-      const dedTasks = allTasks.filter(t => t.templateName === "医保院内扣减");
+      const dedTasks = allTasks.filter(t => !t.parentId && isPublicityTask(t));
+      const options = buildCalendarYearOptions(allTasks.flatMap((task) => [task.year, task.belongingMonth]));
+      setYearOptions(options);
+      setYear((current) => options.includes(current) ? current : (options.includes("2024") ? "2024" : options[0]));
       setTasks(dedTasks);
       setIsLoading(false);
     }, 400);
@@ -66,7 +69,7 @@ export default function DeductionCalendar() {
         let anyTaskExists = false;
 
         for (const task of monthTasks) {
-           const records = mockApi.getTaskDetailRecords(task.id, false);
+           const records = mockApi.getTaskDetailRecords(task.id, true).filter((record: any) => !record.isRemoved);
            const hasMatch = records.some((r: any) => isRecordMatchCategory(r, category));
            if (hasMatch) {
              anyTaskExists = true;
@@ -107,13 +110,17 @@ export default function DeductionCalendar() {
     const mappedTasks = monthTasks.map(parent => {
        const isAllConfirmed = parent.status === "END"; // If parent is END, meaning all sub tasks ended
        
-       const records = mockApi.getTaskDetailRecords(parent.id, false);
+       const records = mockApi.getTaskDetailRecords(parent.id, true).filter((record: any) => !record.isRemoved);
        const cellRecords = records.filter((r: any) => isRecordMatchCategory(r, selectedCell.category));
 
        if (cellRecords.length === 0) return null; // Not relevant for this category
 
        const taskViolation = cellRecords.reduce((sum: number, d: any) => sum + (Number(d.data?.VIOLATION_AMOUNT || 0)), 0);
-       const taskDeduction = cellRecords.reduce((sum: number, d: any) => sum + (Number(d.data?._DEDUCTION_AMOUNT || 0)), 0);
+       const taskDeduction = cellRecords.reduce((sum: number, d: any) => {
+         const explicit = d.data?._DEDUCTION_AMOUNT;
+         if (explicit !== undefined && explicit !== null && explicit !== "") return sum + (Number(explicit) || 0);
+         return sum + (Number(d.data?._DEDUCTION_MED_COM) || 0) + (Number(d.data?._DEDUCTION_OTHER) || 0);
+       }, 0);
 
        globalViolation += taskViolation;
        globalDeduction += taskDeduction;
@@ -152,12 +159,13 @@ export default function DeductionCalendar() {
           <div 
             onClick={() => handleCellClick(r.category, i + 1, status)}
             className={`
-              inline-flex items-center justify-center px-2 py-1 rounded text-xs font-medium cursor-pointer transition-colors
-              ${isComplete ? "bg-emerald-50 text-emerald-600 hover:bg-emerald-100" : "bg-sky-50 text-sky-600 hover:bg-sky-100"}
-            `}
-          >
-            {status}
-          </div>
+              inline-flex items-center justify-center gap-1 px-2 py-1 rounded text-xs font-medium cursor-pointer transition-colors
+            ${isComplete ? "bg-emerald-50 text-emerald-600 hover:bg-emerald-100" : "bg-sky-50 text-sky-600 hover:bg-sky-100"}
+          `}
+        >
+          {isComplete && <Check className="w-3.5 h-3.5" />}
+          {status}
+        </div>
         );
       }
     }))
@@ -174,9 +182,9 @@ export default function DeductionCalendar() {
             value={year}
             onChange={(e) => setYear(e.target.value)}
           >
-            <option value="2025">2025年</option>
-            <option value="2024">2024年</option>
-            <option value="2023">2023年</option>
+            {yearOptions.map((option) => (
+              <option key={option} value={option}>{option}年</option>
+            ))}
           </select>
         </div>
         <Button variant="outline" size="sm" onClick={loadData} disabled={isLoading} className="gap-2">

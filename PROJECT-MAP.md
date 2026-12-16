@@ -17,7 +17,6 @@
 | 医保知识 › 医保规则 | `/knowledge/medical-rules/index` | `src/pages/knowledge/medical-rules/index.tsx` | 系统管理员、医保管理员 | 系统管理员、医保管理员 |
 | 操作指引 | `/operateIns/index` | `src/pages/operateIns/index.tsx` | 全角色 | 全角色 |
 | 配置中心 › 审核模板配置 | `/review-template/index` | `src/pages/review-template/index.tsx` | 系统管理员、医保管理员 | 系统管理员、医保管理员 |
-| 配置中心 › 策略中心 *(已淘汰)* | `/intelligent-fill/index` | `src/pages/intelligent-fill/index.tsx` | 系统管理员、医保管理员 | **M5 下线移除** |
 | 配置中心 › 医保秘书配置 | `/medical-secretary-config/index` | `src/pages/medical-secretary-config/index.tsx` | 系统管理员、医保管理员 | 系统管理员、医保管理员 |
 | 配置中心 › 科室映射配置 | `/mapping-config/index` | `src/pages/mapping-config/index.tsx` | 系统管理员、医保管理员 | 系统管理员、医保管理员 |
 | 配置中心 › 业务分类配置 | `/insurance-category-config/index` | `src/pages/insurance-category-config/index.tsx` | 系统管理员、医保管理员 | 系统管理员、医保管理员 |
@@ -27,12 +26,10 @@
 | 子路由路径 | 页面文件 | 归属父菜单 | 备注 |
 | :--- | :--- | :--- | :--- |
 | `/task-management/task-list/data-query/index` | `src/pages/task-management/task-list/data-query/index.tsx` | 任务列表 | 明细查询、切科、标记不下发、单条 AI 填报 |
-| `/task-management/task-list/import-records/index` | `src/pages/task-management/task-list/import-records/index.tsx` | 任务列表 | 已映射 `activeMenuMap` 到任务列表 |
-| `/task-management/task-list/issue-data/index` | `src/pages/task-management/task-list/issue-data/index.tsx` | 任务列表 | 与 `import-records` 重复包装同一视图 |
+| `/task-management/task-list/import-records/index` | `src/pages/task-management/task-list/import-records/index.tsx` | 任务列表 | 已映射 `activeMenuMap` 到任务列表；旧路径 `/task-management/task-list/issue-data/index` 重定向到此页 |
 | `/task-fill-report/departments/fill-report/index` | `src/pages/task-fill-report/departments/fill-report/index.tsx` | 任务填报 | 科室明细填报、AI 只读参考、附件列表 |
 | `/task-fill-report/departments/fill-report/charge-details` | `src/pages/task-fill-report/departments/fill-report/charge-details/index.tsx` | 任务填报 | 三层收费明细；已映射 `activeMenuMap` 到任务填报 |
 | `/data-review/audit/index` | `src/pages/data-review/audit/index.tsx` | 数据审核 | 审核/直审明细、单条 AI 填报 |
-| `/data-review/historical-data/index` | `src/pages/data-review/historical-data/index.tsx` | 数据审核 | 占位页 |
 | `/review-template/add-review-template/index` | `src/pages/review-template/add-review-template/index.tsx` | 审核模板配置 | 模板向导设计器 |
 | `/deduction-management/task-details/index` | `src/pages/deduction-management/task-details/index.tsx` | 院内扣减管理 | 业务分类 + 所属年月扣减明细清单 |
 | `/deduction-management/import-records/index` | `src/pages/deduction-management/import-records/index.tsx` | 院内扣减管理 | 扣减导入记录；已映射 `activeMenuMap` 到院内扣减管理 |
@@ -43,14 +40,14 @@
 
 | 存储模块 | 源码位置 | 当前 Key（含遗留分裂风险） | 备注 |
 | :--- | :--- | :--- | :--- |
-| 全局演示版本重置 | `src/lib/mockData.ts` | `STORAGE_KEYS.MOCK_DATA_VERSION`（`mock_data_version` = `"v36"`） | 版本变更时执行 `localStorage.clear()` 重种种子 |
+| 全局演示版本重置 | `src/lib/mockData.ts` | `STORAGE_KEYS.MOCK_DATA_VERSION`（`mock_data_version` = `"v37"`） | 版本变更时执行 `localStorage.clear()` 重种种子 |
 | V1.1 状态机 | `src/lib/auditStateMachine.ts` | 无独立存储键 | 明细 7 态、科室子任务 5 态、主任务 5 态及直审/提交/撤回/切科纯函数 |
 | 状态机校验 | `scripts/verify-v11-state-machine.ts` | 无 | `npx tsx scripts/verify-v11-state-machine.ts` |
 | AI 分析 V2.0 | `src/lib/aiAnalysisMock.ts` | 无独立键，结果写在任务明细 `aiAnalysis` | `npx tsx scripts/verify-m3-ai-panel.ts` |
 | 主/子任务列表 | `src/lib/mockData.ts` | `STORAGE_KEYS.TASKS`（`tasks_v27`） | 页面通过 `mockApi.createTask` / `endTask` / `deleteTask` / `syncTaskStatus` 读写，禁止裸读 `localStorage` |
 | 任务明细 | `src/lib/mockData.ts` | `STORAGE_KEYS.taskDetails(taskId)`（`task_records_v26_${taskId}`） | 统一收口通过 `mockApi` 读写 |
 | 模板与汇报记录 | `src/lib/mockData.ts` | `STORAGE_KEYS.TEMPLATES`（`templates_v26`）、`STORAGE_KEYS.RECORDS`（`records_v26`） | 已收口至 `STORAGE_KEYS` |
-| 扣减生成元数据 | `src/lib/deductionGenerationStore.ts` | `deduction_generation_meta_v1`、`viewed_deduction_tasks` | 已结束任务手动生成/重生成扣减追踪 |
+| 扣减生成元数据 | `src/lib/deductionGenerationStore.ts` | `deduction_generation_meta_v1`、`deduction_ledger_v1`、`viewed_deduction_tasks` | 已结束反馈任务自动归集或手动重生成时，按来源任务替换台账；不覆盖独立手工导入与「其他分类」。药耗/其它默认拆分见 `DEDUCTION_SPLIT_RATIO`（70% / 30%）。校验：`npx tsx scripts/verify-m5-deduction-and-cleanup.ts` |
 | 医保业务分类 | `src/lib/insuranceCategoryStore.ts` | `insurance_categories_config` | 19 项内置分类 + 动态扩展配置 |
 | 医保秘书配置 | `src/lib/medicalSecretaryStore.ts` | `medical_secretaries_v4` | 外部门户用户 ↔ 院内分管科室一对多绑定；演示身份另含外科/内科种子可见范围 |
 | 异步解析模拟 | `src/lib/taskParsingStore.ts` | 内存 + 事件同步 | 导入解析中过渡态 |
@@ -73,7 +70,7 @@
 | `Select` | `src/components/ui/Select.tsx` | `options`, `value`, `onChange`, `multiple`, `allowClear`, `disabled`, `size` |
 | `Pagination` | `src/components/ui/Pagination.tsx` | `current`, `total`, `pageSize`, `showSizeChanger`, `showTotal`, `onPageSizeChange`, `onChange` |
 | `Toast` | `src/components/ui/Toast.tsx` | `toast.success / error / warning / info / loading / dismiss` |
-| `ColumnSettingsModal` | `src/components/ColumnSettingsModal.tsx` | 回调名为 **`onConfirm`**（扣减明细页已改为 `onConfirm`） |
+| `ColumnSettingsModal` | `src/components/ColumnSettingsModal.tsx` | 回调名为 **`onConfirm`** |
 | `AiAnalysisPanel` | `src/components/AiAnalysisPanel.tsx` | V2.0 右侧 5 段 AI 分析面板；证据点在病历文书与查询结果之间切换 |
 | `AiReasoningCard` | `src/components/AiReasoningCard.tsx` | 兼容薄封装，转调 `AiAnalysisPanel` |
 
@@ -144,7 +141,7 @@ export interface AiAnalysisResult {
 }
 ```
 
-实现位于 `src/lib/aiAnalysisMock.ts`（类型、脱敏示例、附件汇总与单条触发辅助函数）和 `src/components/AiAnalysisPanel.tsx`。单条触发由 `mockApi.runSingleAiFill` 写入明细；校验脚本为 `scripts/verify-m3-ai-panel.ts`。演示种子版本为 `v36`。
+实现位于 `src/lib/aiAnalysisMock.ts`（类型、脱敏示例、附件汇总与单条触发辅助函数）和 `src/components/AiAnalysisPanel.tsx`。单条触发由 `mockApi.runSingleAiFill` 写入明细；校验脚本为 `scripts/verify-m3-ai-panel.ts`。演示种子版本为 `v37`。
 
 ### 4.3 医保规则库数据结构（M4）
 

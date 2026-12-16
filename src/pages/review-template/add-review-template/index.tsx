@@ -9,13 +9,21 @@ import { cn } from "@/src/lib/utils";
 import { getInsuranceCategories } from "@/src/lib/insuranceCategoryStore";
 import { pinyin } from "pinyin-pro";
 
+const STANDARD_FIELD_ALIASES: Record<string, string> = {
+  ORDER_DEPT_NAME: "ORDER_DEPT",
+  EXEC_DEPT_NAME: "EXECUTE_DEPT",
+};
+
+function canonicalizeStandardField(name?: string) {
+  if (!name) return name;
+  return STANDARD_FIELD_ALIASES[name] ?? name;
+}
+
 const STANDARD_FIELDS = [
   { name: "ORDER_DEPT_CODE", comment: "开单科室编码", remark: "标准开单科室编码" },
-  { name: "ORDER_DEPT_NAME", comment: "开单科室名称", remark: "标准开单科室名称" },
   { name: "ORDER_DOC_ID", comment: "开单医生ID", remark: "标准开单医生ID" },
   { name: "ORDER_DOC_NAME", comment: "开单医生名称", remark: "标准开单医生名称" },
   { name: "EXEC_DEPT_CODE", comment: "执行科室编码", remark: "标准执行科室编码" },
-  { name: "EXEC_DEPT_NAME", comment: "执行科室名称", remark: "标准执行科室名称" },
   { name: "EXEC_DOC_ID", comment: "执行医生ID", remark: "标准执行医生ID" },
   { name: "EXEC_DOC_NAME", comment: "执行医生名称", remark: "标准执行医生名称" },
   { name: "VISIT_ID", comment: "就诊ID", remark: "患者就诊唯一标识" },
@@ -196,7 +204,12 @@ export function AddReviewTemplate() {
       const all = mockApi.getTemplates();
       const existing = all.find(t => t.id === id);
       if (existing) {
-        setFormData(JSON.parse(JSON.stringify(existing)));
+        const cloned = JSON.parse(JSON.stringify(existing));
+        cloned.fields = (cloned.fields || []).map((field: TemplateField) => ({
+          ...field,
+          mappedStandardField: canonicalizeStandardField(field.mappedStandardField),
+        }));
+        setFormData(cloned);
       }
     }
   }, [id]);

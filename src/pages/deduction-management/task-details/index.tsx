@@ -4,6 +4,8 @@ import { Button } from "@/src/components/ui/Button";
 import { Pagination } from "@/src/components/ui/Pagination";
 import { Download, Settings, ArrowLeft } from "lucide-react";
 import { mockApi } from "@/src/lib/mockData";
+import { loadDeductibleDetailRecords } from "@/src/lib/deductionGenerationStore";
+import { resolveDeductionSplit } from "@/src/lib/deductionSplit";
 import { toast } from "@/src/components/ui/Toast";
 import { exportToExcel } from "@/src/lib/exportUtils";
 import { ColumnSettingsModal, ColumnItem } from "@/src/components/ColumnSettingsModal";
@@ -97,26 +99,15 @@ export default function DeductionTaskDetails() {
 
     let allRawDetails: any[] = [];
     matchedTasks.forEach(t => {
-      let details = mockApi.getTaskDetailRecords(t.id, true);
-      // 如果是手动新增或扣减明细任务且暂无明细数据，自动补全演示数据
-      if ((!details || details.length === 0) && (t.isManual || t.isDeductionOnly || t.templateId === "TPL_DED_CUSTOM" || t.id.startsWith("T_CUSTOM_"))) {
+      let details = loadDeductibleDetailRecords(t);
+      if (details.length === 0 && (t.isManual || t.isDeductionOnly || t.templateId === "TPL_DED_CUSTOM" || t.id.startsWith("T_CUSTOM_"))) {
         details = generateManualDeductionRecords(t.businessCategory || bc || "手动新增", t.belongingMonth || month || "2026-09", 6);
         mockApi.updateTaskDetails(t.id, details);
+        details = loadDeductibleDetailRecords(t);
       }
 
       const filtered = details
-        .filter(d => {
-          if (!d.data) return false;
-          // 仅查看最终的明细数据，不需要查看移除的数据
-          if (d.isRemoved || d.data.IS_INCLUDED_IN_DEDUCTION === "否") return false;
-          return (
-            d.data.IS_APPEAL === "否" || 
-            d.data.IS_APPEAL === "不申诉" || 
-            d.data._PROJECT_CLASS || 
-            t.isManual || 
-            t.isDeductionOnly
-          );
-        })
+        .filter(d => d.data)
         .map(d => ({
           ...d.data,
           id: d.id,
@@ -142,8 +133,9 @@ export default function DeductionTaskDetails() {
     let activeDeductibleCount = 0;
 
     const normalizedDetails = allRawDetails.map((d, idx) => {
-       const dMedCom = d._DEDUCTION_MED_COM || (Number(d.VIOLATION_AMOUNT) || 0) * 0.6;
-       const dOther = d._DEDUCTION_OTHER || (Number(d.VIOLATION_AMOUNT) || 0) * 0.4;
+       const split = resolveDeductionSplit(Number(d.VIOLATION_AMOUNT) || 0, d._DEDUCTION_MED_COM, d._DEDUCTION_OTHER);
+       const dMedCom = split.med;
+       const dOther = split.other;
        
        sumViolation += Number(d.VIOLATION_AMOUNT) || 0;
        sumDeduction += (Number(dMedCom) || 0) + (Number(dOther) || 0);
@@ -199,18 +191,8 @@ export default function DeductionTaskDetails() {
 
     let allDetails: any[] = [];
     matchedTasks.forEach(t => {
-      const details = mockApi.getTaskDetailRecords(t.id, true)
-        .filter(d => {
-          if (!d.data) return false;
-          if (d.isRemoved || d.data.IS_INCLUDED_IN_DEDUCTION === "否") return false;
-          return (
-            d.data.IS_APPEAL === "否" || 
-            d.data.IS_APPEAL === "不申诉" || 
-            d.data._PROJECT_CLASS || 
-            t.isManual || 
-            t.isDeductionOnly
-          );
-        })
+      const details = loadDeductibleDetailRecords(t)
+        .filter(d => d.data)
         .map(d => ({
           ...d.data,
           _DATA_SOURCE: d.data._DATA_SOURCE || (d.id?.startsWith("DED_MANUAL_") || d.id?.startsWith("DED_NEW_") ? "导入新增" : "审核任务自动生成")
@@ -351,7 +333,7 @@ export default function DeductionTaskDetails() {
         isOpen={isColumnSettingsOpen}
         onClose={() => setIsColumnSettingsOpen(false)}
         columns={columnsSettings}
-        onSave={(newCols) => setColumnsSettings(newCols)}
+        onConfirm={(newCols) => setColumnsSettings(newCols)}
       />
     </div>
   );

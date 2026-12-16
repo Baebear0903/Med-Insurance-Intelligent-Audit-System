@@ -11,7 +11,7 @@ import { Select } from "@/src/components/ui/Select";
 import { Drawer } from "@/src/components/ui/Drawer";
 import { Modal } from "@/src/components/ui/Modal";
 import { toast } from "@/src/components/ui/Toast";
-import { mockApi, Task, ReviewTemplate } from "@/src/lib/mockData";
+import { isPublicityTask, mockApi, Task, ReviewTemplate } from "@/src/lib/mockData";
 import { DEPARTMENTS, detailStatusLabel, detailStatusTone, isManagementRole, workflowStatusLabel, workflowStatusTone } from "@/src/lib/constants";
 import { BusinessSnapshot, captureSnapshot } from "@/src/lib/auditStateMachine";
 import { useUser } from "@/src/lib/userContext";
@@ -305,7 +305,7 @@ ${findMedicalDocument(activeRecord?.aiAnalysis, fileName)?.docContent || ""}
     return <Badge status={detailStatusTone(status)}>{detailStatusLabel(status)}</Badge>;
   };
 
-  const isDeductionTask = task?.templateId === "TPL_DED";
+  const isDeductionTask = isPublicityTask(task);
 
   const computedColumns = template ? [
     { key: "index", title: "序号", width: "50px", render: (_: any, idx: number) => idx + 1 },

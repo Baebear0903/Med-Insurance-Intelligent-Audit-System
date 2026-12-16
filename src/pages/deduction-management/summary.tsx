@@ -14,16 +14,15 @@ const COLORS = [
 
 
 import { getInsuranceCategories } from "@/src/lib/insuranceCategoryStore";
+import { isTaskGenerated, loadDeductibleDetailRecords } from "@/src/lib/deductionGenerationStore";
+import { resolveDeductionSplit } from "@/src/lib/deductionSplit";
 
 // A helpful mock patcher
 const ensureChartData = (record: any, index: number, configCategories: any[]) => {
   const patched = { ...record };
-  if (!patched._DEDUCTION_MED_COM) {
-    patched._DEDUCTION_MED_COM = (Number(patched.VIOLATION_AMOUNT) || 0) * 0.6;
-  }
-  if (!patched._DEDUCTION_OTHER) {
-    patched._DEDUCTION_OTHER = (Number(patched.VIOLATION_AMOUNT) || 0) * 0.4;
-  }
+  const split = resolveDeductionSplit(Number(patched.VIOLATION_AMOUNT) || 0, patched._DEDUCTION_MED_COM, patched._DEDUCTION_OTHER);
+  patched._DEDUCTION_MED_COM = split.med;
+  patched._DEDUCTION_OTHER = split.other;
   if (!patched.MEDICAL_CATEGORY) {
     const cats = ["普通门诊", "门诊慢特病", "普通住院"];
     patched.MEDICAL_CATEGORY = cats[index % 3];
@@ -269,20 +268,19 @@ export default function DeductionSummary() {
     setIsLoading(true);
     setTimeout(() => {
       const allTasks = mockApi.getTasks(1, 1000).data;
-      const endedTasks = allTasks.filter(t => 
-        (t.templateName?.includes("反馈") || t.templateName?.includes("扣减") || t.templateId === "TPL_GZ_YB" || t.templateId === "TPL_DED_CUSTOM" || t.isDeductionOnly || t.isManual) && 
-        t.status === "END" && 
-        !t.parentId
-      );
+      const endedTasks = allTasks.filter(t => {
+        if (t.parentId || t.status !== "END") return false;
+        if (t.isManual || t.isDeductionOnly || t.templateId === "TPL_DED_CUSTOM" || t.businessCategory === "其他分类" || isTaskGenerated(t.id)) return true;
+        return Boolean(t.templateName?.includes("反馈") || t.templateName?.includes("扣减") || t.templateId === "TPL_GZ_YB");
+      });
       
       let allDetails: any[] = [];
       endedTasks.forEach(task => {
-        allDetails = allDetails.concat(mockApi.getTaskDetailRecords(task.id, false));
+        allDetails = allDetails.concat(loadDeductibleDetailRecords(task));
       });
       
       const recordsToDeduct = allDetails
-        .map(d => ({ data: d.data, taskData: (t: any) => t.id === d.taskId }))
-        .filter(d => d.data && (d.data.IS_APPEAL === "否" || d.data.IS_APPEAL === "不申诉" || d.data._PROJECT_CLASS))
+        .filter(d => d.data)
         .map(d => d.data)
         .map((record, i) => ensureChartData(record, i, configCategories));
 

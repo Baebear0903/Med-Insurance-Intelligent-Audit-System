@@ -8,10 +8,32 @@ import { Badge } from "@/src/components/ui/Badge";
 import { Select } from "@/src/components/ui/Select";
 import { motion, AnimatePresence } from "motion/react";
 import { toast } from "@/src/components/ui/Toast";
-import { mockApi } from "@/src/lib/mockData";
+import { isPublicityTask, mockApi, Task } from "@/src/lib/mockData";
 import { DEPARTMENTS, TASK_STATUS, workflowStatusLabel, workflowStatusTone } from "@/src/lib/constants";
 import { cn } from "@/src/lib/utils";
 
+function summarizeReviewKpis(allTasks: Task[]) {
+  const parents = allTasks.filter((task) => !task.parentId && task.status !== "CREATE");
+  const stats = { completed: 0, filling: 0, pendingReviewTasks: 0, pendingFill: 0, reviewing: 0, approved: 0 };
+  parents.forEach((task) => {
+    if (task.status === "COMPLETE" || task.status === "END") stats.completed += 1;
+    if (task.status === "PUBLISH") stats.filling += 1;
+    if (isPublicityTask(task)) return;
+    const details = mockApi.getTaskDetailRecords(task.id, false).filter((detail: any) => !detail.isRemoved);
+    let hasPendingReview = false;
+    details.forEach((detail: any) => {
+      const status = Number(detail.fillStatus);
+      if (status === 0 || status === 1 || status === 2) stats.pendingFill += 1;
+      if (status === 6) {
+        stats.reviewing += 1;
+        hasPendingReview = true;
+      }
+      if (status === 3) stats.approved += 1;
+    });
+    if (hasPendingReview) stats.pendingReviewTasks += 1;
+  });
+  return stats;
+}
 
 export function DataReview() {
   const [isColumnSettingsOpen, setIsColumnSettingsOpen] = useState(false);
@@ -25,6 +47,7 @@ export function DataReview() {
   ]);
 
   const [tasks, setTasks] = useState<any[]>([]);
+  const [reviewStats, setReviewStats] = useState(() => summarizeReviewKpis(mockApi.getTasks(1, 1000).data));
   
   const allRawTasksRef = React.useRef<any[]>([]);
   
@@ -65,6 +88,7 @@ export function DataReview() {
         return {
           id: pt.id,
           index: idx + 1,
+          templateId: pt.templateId,
           name: pt.name,
           department: DEPARTMENTS[pt.departmentId] || "医保办",
           manager: pt.creator,
@@ -76,6 +100,7 @@ export function DataReview() {
       });
 
       setTasks(treeData);
+      setReviewStats(summarizeReviewKpis(allTasks));
       
     };
 
@@ -108,21 +133,18 @@ export function DataReview() {
     const children = allRawTasksRef.current?.filter((t: any) => t.parentId === task.id) || [];
     const pData = children.map((c: any, index: number) => {
       let progress = workflowStatusLabel(c.status);
-      const isDeduction = task.name.includes("扣减") || task.templateId === "TPL_DED";
+      const isDeduction = isPublicityTask(task);
       if (isDeduction) {
         progress = c.readConfirmed || c.status === "END" || c.status === "COMPLETE" ? "已读确认" : "未读";
       }
 
-      // calculate amounts just for demo, or mock it?
-      // "违规金额" in deduction tasks.
       const details = mockApi.getTaskDetailRecords(c.id, false);
       let total = 0;
       details.forEach((d: any) => {
-        const val = parseFloat(d.data.TOTAL_AMOUNT || 0);
+        if (d.isRemoved) return;
+        const val = parseFloat(d.data?.VIOLATION_AMOUNT ?? 0);
         if (!isNaN(val)) total += val;
       });
-      // Just mock amount if 0 for demo visual sake
-      if (total === 0) total = index === 0 ? 5000 : index === 1 ? 1000 : 3000;
 
       return {
         id: c.id,
@@ -134,7 +156,7 @@ export function DataReview() {
       };
     });
 
-    const isDeduction = task.name.includes("扣减");
+    const isDeduction = isPublicityTask(task);
     const unfillCount = pData.filter((item: any) => item.progress === "填报中" || item.progress === "未读").length;
     setProgressModalStats({
       total: pData.length,
@@ -243,7 +265,7 @@ export function DataReview() {
         <div className="bg-blue-500 w-5 h-5 rounded-full flex items-center justify-center mr-2 shrink-0">
           <Info className="w-3.5 h-3.5 text-white" />
         </div>
-        当前有您有14条存在待审核数据任务
+        当前共有 <span className="font-bold mx-1">{reviewStats.pendingReviewTasks}</span> 个存在待审核明细的任务
       </div>
 
       {/* Stats Cards */}
@@ -259,15 +281,15 @@ export function DataReview() {
           <div className="flex items-center justify-between gap-4 relative z-10">
             <div className="flex-1 bg-slate-50 rounded-lg p-4 flex flex-col">
               <span className="text-slate-500 text-sm mb-1 flex items-center gap-1.5"><CheckCircle2 className="w-4 h-4 text-emerald-500"/> 已完成任务</span>
-              <span className="text-3xl font-bold text-slate-800 tracking-tight">24</span>
+              <span className="text-3xl font-bold text-slate-800 tracking-tight">{reviewStats.completed}</span>
             </div>
             <div className="flex-1 bg-slate-50 rounded-lg p-4 flex flex-col">
               <span className="text-slate-500 text-sm mb-1 flex items-center gap-1.5"><Clock className="w-4 h-4 text-blue-500"/> 填报中任务</span>
-              <span className="text-3xl font-bold text-slate-800 tracking-tight">110</span>
+              <span className="text-3xl font-bold text-slate-800 tracking-tight">{reviewStats.filling}</span>
             </div>
             <div className="flex-1 bg-blue-50 border border-blue-100 rounded-lg p-4 flex flex-col shadow-sm">
               <span className="text-blue-700 font-medium text-sm mb-1 flex items-center gap-1.5"><AlertCircle className="w-4 h-4"/> 待审核任务</span>
-              <span className="text-3xl font-bold text-blue-700 tracking-tight">14</span>
+              <span className="text-3xl font-bold text-blue-700 tracking-tight">{reviewStats.pendingReviewTasks}</span>
             </div>
           </div>
         </div>
@@ -282,15 +304,15 @@ export function DataReview() {
           <div className="flex items-center justify-between gap-4 relative z-10">
             <div className="flex-1 bg-slate-50 rounded-lg p-4 flex flex-col">
               <span className="text-slate-500 text-sm mb-1 flex items-center gap-1.5"><LayoutList className="w-4 h-4 text-slate-400"/> 待填报数据</span>
-              <span className="text-3xl font-bold text-slate-800 tracking-tight">341</span>
+              <span className="text-3xl font-bold text-slate-800 tracking-tight">{reviewStats.pendingFill}</span>
             </div>
             <div className="flex-1 bg-slate-50 rounded-lg p-4 flex flex-col">
               <span className="text-slate-500 text-sm mb-1 flex items-center gap-1.5"><Clock className="w-4 h-4 text-amber-500"/> 审核中数据</span>
-              <span className="text-3xl font-bold text-slate-800 tracking-tight">192</span>
+              <span className="text-3xl font-bold text-slate-800 tracking-tight">{reviewStats.reviewing}</span>
             </div>
             <div className="flex-1 bg-indigo-50 border border-indigo-100 rounded-lg p-4 flex flex-col shadow-sm">
               <span className="text-indigo-700 font-medium text-sm mb-1 flex items-center gap-1.5"><CheckCircle2 className="w-4 h-4"/> 审核通过数据</span>
-              <span className="text-3xl font-bold text-indigo-700 tracking-tight">15</span>
+              <span className="text-3xl font-bold text-indigo-700 tracking-tight">{reviewStats.approved}</span>
             </div>
           </div>
         </div>

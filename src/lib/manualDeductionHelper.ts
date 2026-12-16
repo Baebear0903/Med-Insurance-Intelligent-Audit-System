@@ -1,3 +1,4 @@
+import { DEDUCTION_SPLIT_RATIO, roundMoney } from "./deductionSplit";
 import { getInsuranceCategories } from "./insuranceCategoryStore";
 
 export interface MedicalInsuranceScenario {
@@ -147,11 +148,11 @@ export function generateManualDeductionRecords(
     const item = VIOLATION_ITEMS[i % VIOLATION_ITEMS.length];
 
     const violationAmt = item.amount;
-    const dMedCom = item.projectClass === "西药" || item.projectClass === "医用耗材" 
-      ? Math.round(violationAmt * 0.7 * 100) / 100 
+    const dMedCom = item.projectClass === "西药" || item.projectClass === "医用耗材"
+      ? roundMoney(violationAmt * DEDUCTION_SPLIT_RATIO.MED_COM)
       : 0;
-    const dOther = Math.round((violationAmt - dMedCom) * 100) / 100;
-    const totalDeduction = Math.round((dMedCom + dOther) * 100) / 100;
+    const dOther = roundMoney(violationAmt - dMedCom);
+    const totalDeduction = roundMoney(dMedCom + dOther);
 
     const dayStart = (i * 3 + 1).toString().padStart(2, "0");
     const dayEnd = (i * 3 + 6).toString().padStart(2, "0");

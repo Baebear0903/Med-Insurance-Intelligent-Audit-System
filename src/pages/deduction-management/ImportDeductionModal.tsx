@@ -5,6 +5,7 @@ import { UploadCloud, FileSpreadsheet, X, Download, CheckCircle2 } from "lucide-
 import { toast } from "@/src/components/ui/Toast";
 import * as XLSX from "xlsx";
 import { getInsuranceCategories } from "@/src/lib/insuranceCategoryStore";
+import { resolveDeductionSplit } from "@/src/lib/deductionSplit";
 import { mockApi, Task } from "@/src/lib/mockData";
 import { addDeductionImportRecord } from "@/src/pages/deduction-management/import-records/DeductionImportRecordsView";
 import { useNavigate } from "react-router-dom";
@@ -346,8 +347,15 @@ export function ImportDeductionModal({ isOpen, onClose, onSuccess }: ImportDeduc
         const orderDept = getVal(colIdx.orderDept) || "内科";
         const doctor = getVal(colIdx.doctor) || "主治医师";
         const dedTarget = getVal(colIdx.dedTarget) || orderDept;
-        const dMedCom = parseFloat(getVal(colIdx.dMedCom)) || Math.round(violationAmt * 0.6 * 100) / 100;
-        const dOther = parseFloat(getVal(colIdx.dOther)) || Math.round((violationAmt - dMedCom) * 100) / 100;
+        const medInput = getVal(colIdx.dMedCom);
+        const otherInput = getVal(colIdx.dOther);
+        const split = resolveDeductionSplit(
+          violationAmt,
+          medInput === "" ? undefined : medInput,
+          otherInput === "" ? undefined : otherInput,
+        );
+        const dMedCom = split.med;
+        const dOther = split.other;
         const totalDeduction = Math.round((dMedCom + dOther) * 100) / 100;
         const projectClass = getVal(colIdx.projectClass) || "诊疗项目";
         const remark = getVal(colIdx.remark) || "导入更新处理";

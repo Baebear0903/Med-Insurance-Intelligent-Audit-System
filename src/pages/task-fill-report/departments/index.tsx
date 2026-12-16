@@ -20,8 +20,8 @@ import { Select } from "@/src/components/ui/Select";
 import { Pagination } from "@/src/components/ui/Pagination";
 import { Modal } from "@/src/components/ui/Modal";
 import { toast } from "@/src/components/ui/Toast";
-import { mockApi, Task } from "@/src/lib/mockData";
-import { DEPARTMENTS, SUBTASK_STATUS, isSecretaryRole, workflowStatusLabel, workflowStatusTone } from "@/src/lib/constants";
+import { isPublicityTask, mockApi, Task } from "@/src/lib/mockData";
+import { DEPARTMENTS, Role, SUBTASK_STATUS, isSecretaryRole, workflowStatusLabel, workflowStatusTone } from "@/src/lib/constants";
 import { deriveSubtaskStatus } from "@/src/lib/auditStateMachine";
 import { canSeeDispatchDepartment, getVisibleDepartmentNames } from "@/src/lib/medicalSecretaryStore";
 import { Link } from "react-router-dom";
@@ -31,6 +31,41 @@ import { downloadZipWithExcel } from "@/src/lib/exportUtils";
 
 import { useUser } from "@/src/lib/userContext";
 import { setTaskParsing } from "@/src/lib/taskParsingStore";
+
+function isPastDue(dueDate?: string): boolean {
+  if (!dueDate) return false;
+  const day = dueDate.slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return false;
+  const now = new Date();
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  return day < today;
+}
+
+function summarizeFillKpis(tasks: Array<Task & { subtaskStatus?: string }>, role: Role) {
+  const names = isSecretaryRole(role) ? (getVisibleDepartmentNames(role) ?? []) : null;
+  const stats = { filling: 0, overdue: 0, pendingFill: 0, inReview: 0, completed: 0, rejected: 0 };
+  tasks.forEach((task) => {
+    const displayed = names && task.subtaskStatus ? task.subtaskStatus : task.status;
+    if (displayed === "COMPLETE" || displayed === "END") stats.completed += 1;
+    if (displayed === "FILLING" || displayed === "PUBLISH") {
+      stats.filling += 1;
+      if (isPastDue(task.dueDate)) stats.overdue += 1;
+    }
+    if (isPublicityTask(task)) return;
+    const details = mockApi.getTaskDetailRecords(task.id, false).filter((detail: any) => {
+      if (detail.isRemoved) return false;
+      if (names && !names.includes(detail.data?.DISPATCH_DEPT)) return false;
+      return true;
+    });
+    details.forEach((detail: any) => {
+      const status = Number(detail.fillStatus);
+      if (status === 0 || status === 1 || status === 2) stats.pendingFill += 1;
+      if (status === 6) stats.inReview += 1;
+      if (status === 5) stats.rejected += 1;
+    });
+  });
+  return stats;
+}
 
 // ... scroll down to TaskFillReport component
 export function TaskFillReport() {
@@ -45,6 +80,7 @@ export function TaskFillReport() {
   ]);
 
   const { role } = useUser();
+  const [fillKpi, setFillKpi] = useState({ filling: 0, overdue: 0, pendingFill: 0, inReview: 0, completed: 0, rejected: 0 });
   
   const [tasks, setTasks] = useState<Task[]>([]);
   const [total, setTotal] = useState(0);
@@ -73,30 +109,31 @@ export function TaskFillReport() {
     
     // Use either group search or detailed filter
     const name = showDetailedFilter ? filterTaskName : searchText;
-    const res = mockApi.getTasks(page, 100, { name }); // Fetch more for local filter
+    const res = mockApi.getTasks(1, 1000);
+    const allTasks = res.data;
     
-    let filteredData = res.data;
-    
-    // 过滤掉未下发的任务
-    filteredData = filteredData.filter(t => t.status !== "CREATE");
-    
-    // Filter by role and remove subtasks
-    filteredData = filteredData.filter(t => !t.parentId);
+    let visibleTasks = allTasks.filter(t => t.status !== "CREATE" && !t.parentId);
 
     if (isSecretaryRole(role)) {
-      const allTasks = mockApi.getTasks(1, 1000).data;
-      filteredData = filteredData.filter(t => {
+      visibleTasks = visibleTasks.filter(t => {
         const details = mockApi.getTaskDetailRecords(t.id, false);
         return details.some((detail: any) => canSeeDispatchDepartment(role, detail.data?.DISPATCH_DEPT));
       }).map(t => {
         const visible = getVisibleDepartmentNames(role) ?? [];
         const details = mockApi.getTaskDetailRecords(t.id, false).filter((detail: any) => visible.includes(detail.data?.DISPATCH_DEPT));
         const child = allTasks.find((item) => item.parentId === t.id && visible.includes(item.departmentName || DEPARTMENTS[item.departmentId] || ""));
-        const derived = t.templateId === "TPL_DED"
+        const derived = isPublicityTask(t)
           ? (t.status === "END" ? "END" : (child?.readConfirmed || child?.status === "COMPLETE" ? "COMPLETE" : "FILLING"))
           : (deriveSubtaskStatus(details, t.status === "END") ?? "FILLING");
         return { ...t, subtaskStatus: derived, departmentNames: visible };
       });
+    }
+
+    setFillKpi(summarizeFillKpis(visibleTasks, role));
+
+    let filteredData = visibleTasks;
+    if (name) {
+      filteredData = filteredData.filter(t => t.name.includes(name));
     }
 
     // Manual filter for status if detailed filter is shown
@@ -117,9 +154,18 @@ export function TaskFillReport() {
     
   };
 
+  const fetchDataRef = useRef(fetchData);
+  fetchDataRef.current = fetchData;
+
   useEffect(() => {
     fetchData();
-  }, [page, showDetailedFilter, role]); // Re-fetch when switching back and forth if needed
+  }, [page, showDetailedFilter, role]);
+
+  useEffect(() => {
+    const handleUpdated = () => fetchDataRef.current();
+    window.addEventListener("task_updated", handleUpdated);
+    return () => window.removeEventListener("task_updated", handleUpdated);
+  }, []);
 
   const handleSearch = () => {
     setPage(1);
@@ -150,7 +196,7 @@ export function TaskFillReport() {
       const result = mockApi.confirmDepartmentRead(confirmModal.taskId, departmentNames, role);
       toast(result.ok ? (result.ended ? "全部有效科室已读，任务已结束" : "确认已读成功") : (result.reason || "确认失败"), result.ok ? "success" : "error");
     } else if (confirmModal.type === "withdraw") {
-      if (target?.templateId === "TPL_DED") {
+      if (target && isPublicityTask(target)) {
         toast("公示任务不支持撤回", "info");
       } else {
         const result = mockApi.withdrawDepartmentRecords(confirmModal.taskId, departmentNames, role);
@@ -314,17 +360,17 @@ export function TaskFillReport() {
     {
       title: "任务 / 所有数据",
       cards: [
-        { label: "已完成任务", value: 24, icon: CheckCircle2, color: "from-emerald-400 to-teal-500", shadow: "shadow-emerald-200/50" },
-        { label: "填报中任务", value: 110, icon: Clock, color: "from-blue-400 to-indigo-500", shadow: "shadow-blue-200/50" },
-        { label: "已延期任务", value: 101, icon: AlertTriangle, color: "from-rose-400 to-red-500", shadow: "shadow-rose-200/50" },
+        { label: "已完成任务", value: fillKpi.completed, icon: CheckCircle2, color: "from-emerald-400 to-teal-500", shadow: "shadow-emerald-200/50" },
+        { label: "填报中任务", value: fillKpi.filling, icon: Clock, color: "from-blue-400 to-indigo-500", shadow: "shadow-blue-200/50" },
+        { label: "已延期任务", value: fillKpi.overdue, icon: AlertTriangle, color: "from-rose-400 to-red-500", shadow: "shadow-rose-200/50" },
       ]
     },
     {
       title: "数据 / 所有数据",
       cards: [
-        { label: "待填报数据", value: 341, icon: FileText, color: "from-orange-400 to-amber-500", shadow: "shadow-orange-200/50" },
-        { label: "数据审核中", value: 192, icon: FileSearch, color: "from-violet-400 to-purple-500", shadow: "shadow-violet-200/50" },
-        { label: "驳回重填", value: 0, icon: RotateCcw, color: "from-slate-400 to-slate-600", shadow: "shadow-slate-200/50" },
+        { label: "待填报数据", value: fillKpi.pendingFill, icon: FileText, color: "from-orange-400 to-amber-500", shadow: "shadow-orange-200/50" },
+        { label: "数据审核中", value: fillKpi.inReview, icon: FileSearch, color: "from-violet-400 to-purple-500", shadow: "shadow-violet-200/50" },
+        { label: "驳回重填", value: fillKpi.rejected, icon: RotateCcw, color: "from-slate-400 to-slate-600", shadow: "shadow-slate-200/50" },
       ]
     }
   ];
@@ -374,7 +420,7 @@ export function TaskFillReport() {
 
         const displayed = isSecretaryRole(role) && (t as any).subtaskStatus ? String((t as any).subtaskStatus) : t.status;
         const ended = t.status === "END" || displayed === "END";
-        const isDeduction = t.templateId === "TPL_DED";
+        const isDeduction = isPublicityTask(t);
         const canSubmit = !ended && !isDeduction && (displayed === "FILLING" || displayed === "REJECTED" || displayed === "PUBLISH");
         const canWithdraw = !ended && !isDeduction && displayed === "SUBMITTED";
         const canRead = !ended && isDeduction && displayed !== "COMPLETE";
@@ -423,7 +469,7 @@ export function TaskFillReport() {
           <AlertCircle className="w-4 h-4 text-white" />
         </div>
         <p className="text-red-700 text-[13px] font-medium">
-          您有<span className="font-bold mx-1 text-red-800">110</span>个智能审核任务填报中，其中<span className="font-bold mx-1 text-red-800">101</span>个已延期，请尽快完成填报！
+          您有<span className="font-bold mx-1 text-red-800">{fillKpi.filling}</span>个智能审核任务填报中，其中<span className="font-bold mx-1 text-red-800">{fillKpi.overdue}</span>个已延期，请尽快完成填报！
         </p>
       </motion.div>
 

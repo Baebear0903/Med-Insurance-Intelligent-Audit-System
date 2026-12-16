@@ -3,7 +3,7 @@ import { Drawer } from "@/src/components/ui/Drawer";
 import { Button } from "@/src/components/ui/Button";
 import { Table, Column } from "@/src/components/ui/Table";
 import { Search, Calendar, X } from "lucide-react";
-import { mockApi } from "@/src/lib/mockData";
+import { isPublicityTask, mockApi } from "@/src/lib/mockData";
 
 interface GenerateDeductionDrawerProps {
   isOpen: boolean;
@@ -74,9 +74,10 @@ export function GenerateDeductionDrawer({
     const ended = allTasks.filter(t => 
       !t.parentId && 
       t.status === "END" && 
-      t.templateId !== "TPL_DED" &&
+      !isPublicityTask(t) &&
       !t.isManual &&
       !t.isDeductionOnly &&
+      t.templateId !== "TPL_DED_CUSTOM" &&
       t.businessCategory !== "其他分类" &&
       !t.name.includes("其他分类")
     );

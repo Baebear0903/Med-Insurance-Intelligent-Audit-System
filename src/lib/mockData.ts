@@ -26,6 +26,8 @@ import {
   withdrawDepartment,
   saveDraft,
 } from "./auditStateMachine";
+import { clearTaskDeductionSources, collectDeductionsForEndedFeedbackTask } from "./deductionGenerationStore";
+import { isPublicityTask as matchPublicityTask } from "./taskKind";
 
 export const STORAGE_KEYS = {
   MOCK_DATA_VERSION: "mock_data_version",
@@ -35,7 +37,7 @@ export const STORAGE_KEYS = {
   taskDetails: (taskId: string) => `task_records_v26_${taskId}`,
 } as const;
 
-const MOCK_DATA_VERSION = "v36";
+const MOCK_DATA_VERSION = "v37";
 
 if (typeof window !== 'undefined') {
   if (localStorage.getItem(STORAGE_KEYS.MOCK_DATA_VERSION) !== MOCK_DATA_VERSION) {
@@ -182,13 +184,13 @@ const INITIAL_TEMPLATES: ReviewTemplate[] = [
       { id: "F_DOC", name: "DOCTOR_NAME", comment: "医生", type: "VARCHAR", length: 2000, decimal: 0, isPrimaryKey: false, isNotNull: false, isRequired: false, isQueryable: false, isFeedback: false, noUpdate: true, isShow: true, displayName: "医生" },
       { id: "F_ADMIT", name: "ADMIT_DATE", comment: "入院日期", type: "VARCHAR", length: 2000, decimal: 0, isPrimaryKey: false, isNotNull: false, isRequired: false, isQueryable: false, isFeedback: false, noUpdate: true, isShow: true, displayName: "入院日期" },
       { id: "F_DISCHARGE", name: "DISCHARGE_DATE", comment: "出院日期", type: "DATETIME", length: 500, decimal: 0, isPrimaryKey: false, isNotNull: false, isRequired: false, isQueryable: false, isFeedback: false, noUpdate: true, isShow: true, displayName: "出院日期" },
-      { id: "F_DAYS", name: "HOSPITAL_DAYS", comment: "住院天数", type: "DATETIME", length: 500, decimal: 0, isPrimaryKey: false, isNotNull: false, isRequired: false, isQueryable: false, isFeedback: false, noUpdate: true, isShow: true, displayName: "住院天数" },
-      { id: "F_MED_TYPE", name: "MEDICAL_CATEGORY", comment: "医疗类别", type: "DATETIME", length: 500, decimal: 0, isPrimaryKey: false, isNotNull: false, isRequired: false, isQueryable: false, isFeedback: false, noUpdate: true, isShow: true, displayName: "医疗类别" },
+      { id: "F_DAYS", name: "HOSPITAL_DAYS", comment: "住院天数", type: "NUMBER", length: 500, decimal: 0, isPrimaryKey: false, isNotNull: false, isRequired: false, isQueryable: false, isFeedback: false, noUpdate: true, isShow: true, displayName: "住院天数" },
+      { id: "F_MED_TYPE", name: "MEDICAL_CATEGORY", comment: "医疗类别", type: "TEXT", length: 500, decimal: 0, isPrimaryKey: false, isNotNull: false, isRequired: false, isQueryable: false, isFeedback: false, noUpdate: true, isShow: true, displayName: "医疗类别" },
       { id: "F_FEE_DATE", name: "FEE_DATE", comment: "费用日期", type: "VARCHAR", length: 2000, decimal: 0, isPrimaryKey: false, isNotNull: false, isRequired: false, isQueryable: false, isFeedback: false, noUpdate: true, isShow: true, displayName: "费用日期" },
-      { id: "F_HOSP_NO", name: "HOSPITAL_NO", comment: "住院号", type: "DECIMAL", length: 500, decimal: 0, isPrimaryKey: false, isNotNull: false, isRequired: false, isQueryable: false, isFeedback: false, noUpdate: true, isShow: true, displayName: "住院号" },
+      { id: "F_HOSP_NO", name: "HOSPITAL_NO", comment: "住院号", type: "TEXT", length: 500, decimal: 0, isPrimaryKey: false, isNotNull: false, isRequired: false, isQueryable: false, isFeedback: false, noUpdate: true, isShow: true, displayName: "住院号" },
       { id: "F_APPEAL", name: "IS_APPEAL", comment: "是否申诉", type: "VARCHAR", length: 2000, decimal: 0, isPrimaryKey: false, isNotNull: false, isRequired: false, isQueryable: true, isFeedback: true, noUpdate: false, isShow: true, displayName: "是否申诉", mappedStandardField: "IS_APPEAL" },
       { id: "F_REASON", name: "APPEAL_REASON", comment: "医院申诉意见", type: "VARCHAR", length: 2000, decimal: 0, isPrimaryKey: false, isNotNull: false, isRequired: false, isQueryable: false, isFeedback: true, noUpdate: false, isShow: true, displayName: "医院申诉意见", mappedStandardField: "APPEAL_REASON" },
-      { id: "F_REMARK", name: "REMARK", comment: "备注", type: "DECIMAL", length: 500, decimal: 0, isPrimaryKey: false, isNotNull: false, isRequired: false, isQueryable: false, isFeedback: false, noUpdate: true, isShow: true, displayName: "备注" },
+      { id: "F_REMARK", name: "REMARK", comment: "备注", type: "TEXT", length: 500, decimal: 0, isPrimaryKey: false, isNotNull: false, isRequired: false, isQueryable: false, isFeedback: false, noUpdate: true, isShow: true, displayName: "备注" },
       { id: "F_ATTACH", name: "APPEAL_ATTACHMENT", comment: "申诉附件", type: "VARCHAR", length: 2000, decimal: 0, isPrimaryKey: false, isNotNull: false, isRequired: false, isQueryable: false, isFeedback: true, noUpdate: false, isShow: true, displayName: "申诉附件", mappedStandardField: "APPEAL_ATTACHMENT" },
       { id: "F_APPEAL_REMARK", name: "APPEAL_REMARK", comment: "申诉备注", type: "VARCHAR", length: 2000, decimal: 0, isPrimaryKey: false, isNotNull: false, isRequired: false, isQueryable: false, isFeedback: true, noUpdate: true, isShow: true, displayName: "申诉备注", mappedStandardField: "APPEAL_REMARK" },
     ]
@@ -492,11 +494,20 @@ function childDepartmentName(task: Task): string {
   return task.departmentName || DEPARTMENTS[task.departmentId] || "";
 }
 
-function isPublicityTask(task: Task): boolean {
-  if (task.templateId === "TPL_DED") return true;
+export function isPublicityTask(task: { templateId?: string } | null | undefined): boolean {
+  if (typeof localStorage === "undefined") return matchPublicityTask(task, []);
   const templates = JSON.parse(localStorage.getItem(STORAGE_KEYS.TEMPLATES) || "null") as ReviewTemplate[] | null;
-  const template = Array.isArray(templates) ? templates.find((item) => item.id === task.templateId) : undefined;
-  return template?.templateType === "医保明细下发";
+  return matchPublicityTask(task, Array.isArray(templates) ? templates : []);
+}
+
+function isIndependentDeductionTask(task: Task | undefined): boolean {
+  if (!task) return false;
+  return Boolean(
+    task.isManual ||
+    task.isDeductionOnly ||
+    task.templateId === "TPL_DED_CUSTOM" ||
+    task.businessCategory === "其他分类"
+  );
 }
 
 function resolveParentId(taskId: string, tasks = readTasks()): string {
@@ -1067,7 +1078,7 @@ export const mockApi = {
     const data = readDetails(parentId);
     const idx = data.findIndex((item) => item.id === record.id);
     if (idx < 0) return { ok: false, reason: "未找到明细" };
-    if (parent?.status === "END") return { ok: false, reason: "任务已结束，不能修改明细" };
+    if (parent?.status === "END" && !isIndependentDeductionTask(parent)) return { ok: false, reason: "任务已结束，不能修改明细" };
     if (isTerminalDetailStatus(data[idx].fillStatus) && JSON.stringify(data[idx].data) !== JSON.stringify(record.data)) {
       return { ok: false, reason: "审核通过或审核变更的明细已锁定，不能修改" };
     }
@@ -1280,6 +1291,7 @@ export const mockApi = {
     collect(taskId);
     const tasks = stored.filter((task) => !removedIds.has(task.id));
     localStorage.setItem(STORAGE_KEYS.TASKS, JSON.stringify(tasks));
+    clearTaskDeductionSources([...removedIds]);
     removedIds.forEach((id) => localStorage.removeItem(STORAGE_KEYS.taskDetails(id)));
     const records = JSON.parse(localStorage.getItem(STORAGE_KEYS.RECORDS) || "null") as ReviewRecord[] | null;
     if (Array.isArray(records)) {
@@ -1341,6 +1353,8 @@ export const mockApi = {
     });
     if (!updated) return false;
     localStorage.setItem(STORAGE_KEYS.TASKS, JSON.stringify(tasks));
+    const ended = tasks.find((task) => task.id === taskId);
+    collectDeductionsForEndedFeedbackTask(ended?.parentId || taskId);
     window.dispatchEvent(new Event("task_updated"));
     return true;
   },
@@ -1380,7 +1394,7 @@ export const mockApi = {
     const tasks = readTasks();
     const parentId = resolveParentId(taskId, tasks);
     const parent = tasks.find((task) => task.id === parentId);
-    if (parent?.status === "END") return { ok: false, reason: "任务已结束，不能导入更新" };
+    if (parent?.status === "END" && !isIndependentDeductionTask(parent)) return { ok: false, reason: "任务已结束，不能导入更新" };
     const existing = readDetails(parentId);
     const incoming = new Map(newRecords.map((record) => [String(record.id), record]));
     const merged = existing.map((record) => {

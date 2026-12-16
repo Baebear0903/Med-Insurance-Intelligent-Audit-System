@@ -1,5 +1,8 @@
+import { normalizeAppeal } from "./auditStateMachine";
+import { DEDUCTION_SPLIT_RATIO, roundMoney } from "./deductionSplit";
 import { mockApi } from "./mockData";
 import { getInsuranceCategories } from "./insuranceCategoryStore";
+import { isPublicityTask as matchPublicityTask } from "./taskKind";
 
 export interface GeneratedTaskMeta {
   taskId: string;
@@ -18,9 +21,22 @@ export interface GenerationProgressState {
   selectedTaskIds: string[];
 }
 
-const META_STORAGE_KEY = "deduction_generation_meta_v1";
+export interface DeductionLedgerEntry {
+  id: string;
+  sourceTaskId: string;
+  originDetailId: string;
+  businessCategory: string;
+  belongingMonth: string;
+  record: any;
+}
 
-// Default seed generated tasks
+interface LedgerFile {
+  tasks: Record<string, DeductionLedgerEntry[]>;
+}
+
+export const DEDUCTION_META_STORAGE_KEY = "deduction_generation_meta_v1";
+export const DEDUCTION_LEDGER_STORAGE_KEY = "deduction_ledger_v1";
+
 const DEFAULT_GENERATED_META: Record<string, GeneratedTaskMeta> = {
   "T_2024_01_GZ": {
     taskId: "T_2024_01_GZ",
@@ -42,22 +58,46 @@ const DEFAULT_GENERATED_META: Record<string, GeneratedTaskMeta> = {
   }
 };
 
+function readLedgerFile(): LedgerFile {
+  if (typeof localStorage === "undefined") return { tasks: {} };
+  const raw = localStorage.getItem(DEDUCTION_LEDGER_STORAGE_KEY);
+  if (!raw) return { tasks: {} };
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.tasks === "object" && parsed.tasks) {
+      return { tasks: parsed.tasks };
+    }
+  } catch {
+    return { tasks: {} };
+  }
+  return { tasks: {} };
+}
+
+function writeLedgerFile(file: LedgerFile) {
+  if (typeof localStorage === "undefined") return;
+  localStorage.setItem(DEDUCTION_LEDGER_STORAGE_KEY, JSON.stringify(file));
+}
+
+export function listDeductionLedger(): DeductionLedgerEntry[] {
+  return Object.values(readLedgerFile().tasks).flat();
+}
+
 export function getGeneratedTaskMetaMap(): Record<string, GeneratedTaskMeta> {
-  if (typeof window === "undefined") return {};
-  const raw = localStorage.getItem(META_STORAGE_KEY);
+  if (typeof localStorage === "undefined") return {};
+  const raw = localStorage.getItem(DEDUCTION_META_STORAGE_KEY);
   if (!raw) {
-    localStorage.setItem(META_STORAGE_KEY, JSON.stringify(DEFAULT_GENERATED_META));
-    return DEFAULT_GENERATED_META;
+    localStorage.setItem(DEDUCTION_META_STORAGE_KEY, JSON.stringify(DEFAULT_GENERATED_META));
+    return { ...DEFAULT_GENERATED_META };
   }
   try {
     const parsed = JSON.parse(raw);
     if (parsed["T_MANUAL_DEFAULT_01"]) {
       delete parsed["T_MANUAL_DEFAULT_01"];
-      localStorage.setItem(META_STORAGE_KEY, JSON.stringify(parsed));
+      localStorage.setItem(DEDUCTION_META_STORAGE_KEY, JSON.stringify(parsed));
     }
     return parsed;
   } catch {
-    return DEFAULT_GENERATED_META;
+    return { ...DEFAULT_GENERATED_META };
   }
 }
 
@@ -66,7 +106,6 @@ export function isTaskGenerated(taskId: string): boolean {
   return Boolean(map[taskId]);
 }
 
-// Runtime state
 let runtimeState: GenerationProgressState = {
   isGenerating: false,
   isCompleted: false,
@@ -95,118 +134,113 @@ export function getGenerationState(): GenerationProgressState {
   return { ...runtimeState };
 }
 
+export function isDeductibleSourceRecord(record: { isRemoved?: boolean; data?: { IS_APPEAL?: unknown } } | null | undefined): boolean {
+  if (!record?.data || record.isRemoved) return false;
+  return normalizeAppeal(record.data.IS_APPEAL) === "不申诉";
+}
+
+function feedbackTemplates() {
+  return mockApi.getTemplates().map((template) => ({
+    id: template.id,
+    templateType: template.templateType,
+  }));
+}
+
+export function isEligibleEndedFeedbackTask(task: {
+  id: string;
+  parentId?: string;
+  status?: string;
+  templateId?: string;
+  isManual?: boolean;
+  isDeductionOnly?: boolean;
+  businessCategory?: string;
+  name?: string;
+} | null | undefined): boolean {
+  if (!task || task.parentId || task.status !== "END") return false;
+  if (task.isManual || task.isDeductionOnly || task.templateId === "TPL_DED_CUSTOM") return false;
+  if (task.businessCategory === "其他分类" || (task.name || "").includes("其他分类")) return false;
+  if (matchPublicityTask(task, feedbackTemplates())) return false;
+  const template = mockApi.getTemplates().find((item) => item.id === task.templateId);
+  return template?.templateType === "医保审核反馈";
+}
+
+function markGroupUnviewed(taskId: string, businessCategory: string, belongingMonth: string) {
+  if (typeof localStorage === "undefined") return;
+  const viewedIds = JSON.parse(localStorage.getItem("viewed_deduction_tasks") || "[]");
+  const groupId = `${businessCategory}_${belongingMonth}`;
+  const updated = Array.isArray(viewedIds)
+    ? viewedIds.filter((id: string) => id !== groupId && id !== taskId)
+    : [];
+  localStorage.setItem("viewed_deduction_tasks", JSON.stringify(updated));
+}
+
 /**
- * Generates fresh deduction records for a given task, replacing any old details.
+ * 按当前明细全量替换该反馈任务来源的扣减台账，不改任务原明细，也不动其他任务的台账。
+ * 返回 null 表示该任务不是可归集的已结束反馈任务。
  */
-export function generateFreshRecordsForTask(taskId: string): { records: any[]; count: number; totalAmount: number } {
+export function replaceTaskDeductionLedger(taskId: string): { count: number; totalAmount: number; originIds: string[] } | null {
   const allTasks = mockApi.getTasks(1, 1000).data;
-  const task = allTasks.find(t => t.id === taskId);
-  const taskName = task?.name || "审核任务";
+  const task = allTasks.find((item) => item.id === taskId);
+  if (!isEligibleEndedFeedbackTask(task)) return null;
+
   const allTemplates = mockApi.getTemplates();
-  const template = allTemplates.find(tpl => tpl.id === task?.templateId);
-  const bc = task?.businessCategory || template?.businessCategory || "广州医保（线下）";
-  const month = task?.belongingMonth || "2024-03";
-  const monthClean = month.replace("-", "");
-
+  const template = allTemplates.find((item) => item.id === task?.templateId);
+  const businessCategory = task?.businessCategory || template?.businessCategory || "广州医保（线下）";
+  const belongingMonth = task?.belongingMonth || "2024-03";
+  const monthClean = belongingMonth.replace("-", "");
+  const taskName = task?.name || "审核任务";
   const configs = getInsuranceCategories();
-  const matchedConfig = configs.find(c => c.categoryName === bc);
-  const personCategory = matchedConfig ? matchedConfig.personnelCategory : (bc.includes("异地") ? "异地医保" : "广州医保");
-  const onlineOffline = matchedConfig ? matchedConfig.onlineOffline : (bc.includes("线上") ? "线上" : "线下");
+  const matchedConfig = configs.find((item) => item.categoryName === businessCategory);
+  const personCategory = matchedConfig ? matchedConfig.personnelCategory : (businessCategory.includes("异地") ? "异地医保" : "广州医保");
+  const onlineOffline = matchedConfig ? matchedConfig.onlineOffline : (businessCategory.includes("线上") ? "线上" : "线下");
 
-  let sourceRecords = mockApi.getTaskDetailRecords(taskId, true);
-  
-  if (!sourceRecords || sourceRecords.length === 0) {
-    const mNum = parseInt(month.split("-")[1] || "3", 10).toString();
-    const depts = ["内科", "外科"];
-    const patientNames = ["李伟", "王芳", "张强", "刘洋", "陈静", "杨烁", "黄勇", "周杰", "吴凡", "赵丽", "徐宁", "孙亮"];
-    sourceRecords = [];
-    for (let i = 0; i < 12; i++) {
-      const isNoAppeal = i % 3 === 1;
-      const dateMonth = mNum.padStart(2, "0");
-      sourceRecords.push({
-        id: `D_${mNum}_${i}`,
-        data: {
-          DOCUMENT_NO: `DOC2024${dateMonth}${i.toString().padStart(3, "0")}`,
-          HOSPITAL_NO: `ZY2024${dateMonth}${i.toString().padStart(3, "0")}`,
-          PATIENT_NAME: patientNames[i % patientNames.length],
-          ID_CARD: `4401061970${dateMonth}01${1000 + i}`,
-          ADMIT_DATE: `2024-${dateMonth}-01`,
-          DISCHARGE_DATE: `2024-${dateMonth}-10`,
-          MEDICAL_CATEGORY: "住院",
-          VIOLATION_AMOUNT: ((i + 1) * 110.5).toFixed(2),
-          VIOLATION_DESC: i % 2 === 0 ? "高频检查且缺乏指征" : "超医保限定二级用药",
-          ORDER_DEPT: depts[i % 2],
-          EXECUTE_DEPT: depts[(i + 1) % 2],
-          DISPATCH_DEPT: depts[i % 2],
-          DOCTOR_NAME: i % 2 === 0 ? "赵医生" : "钱医生",
-          IS_APPEAL: isNoAppeal ? "不申诉" : (i % 3 === 0 ? "申诉" : ""),
-          HOSPITAL_ITEM_NAME: i % 2 === 0 ? "胸部CT平扫" : "注射用头孢他啶"
-        }
-      });
-    }
-  }
-
-  let deductibleSource = sourceRecords.filter((r: any) => {
-    if (!r.data) return false;
-    return r.data.IS_APPEAL === "不申诉" || r.data.IS_APPEAL === "否";
-  });
-
-  if (deductibleSource.length === 0) {
-    deductibleSource = sourceRecords.filter((r: any) => r.data && r.data.IS_APPEAL !== "申诉").slice(0, 4);
-    if (deductibleSource.length === 0) {
-      deductibleSource = sourceRecords.slice(0, 4);
-    }
-  }
-
+  const sourceRecords = (mockApi.getTaskDetailRecords(taskId, true) || []).filter((record: any) => isDeductibleSourceRecord(record));
   let totalDeduction = 0;
-
-  const freshRecords = deductibleSource.map((r: any, idx: number) => {
-    const rawAmt = Number(r.data.VIOLATION_AMOUNT) || ((idx + 1) * 110.5);
-    const violationAmt = Math.round(rawAmt * 100) / 100;
-    const isMed = idx % 2 === 1;
-    const dMedCom = isMed ? Math.round(violationAmt * 0.7 * 100) / 100 : 0;
-    const dOther = Math.round((violationAmt - dMedCom) * 100) / 100;
-    const totalItemDeduction = Math.round((dMedCom + dOther) * 100) / 100;
-
-    totalDeduction += totalItemDeduction;
-
-    const orderDept = r.data.ORDER_DEPT || (idx % 2 === 0 ? "内科" : "外科");
-    const execDept = r.data.EXECUTE_DEPT || (idx % 2 === 0 ? "外科" : "内科");
-    const dispatchDept = r.data.DISPATCH_DEPT || orderDept;
-    const dedDetailId = `DED_${monthClean}_${(1000 + idx).toString()}`;
-
-    return {
-      id: `DED_REC_${taskId}_${idx}_${Date.now()}`,
+  const entries: DeductionLedgerEntry[] = sourceRecords.map((record: any, index: number) => {
+    const rawAmount = Number(record.data.VIOLATION_AMOUNT) || 0;
+    const violationAmt = roundMoney(rawAmount);
+    const isMed = index % 2 === 1;
+    const med = isMed ? roundMoney(violationAmt * DEDUCTION_SPLIT_RATIO.MED_COM) : 0;
+    const other = roundMoney(violationAmt - med);
+    totalDeduction += roundMoney(med + other);
+    const orderDept = record.data.ORDER_DEPT || (index % 2 === 0 ? "内科" : "外科");
+    const execDept = record.data.EXECUTE_DEPT || (index % 2 === 0 ? "外科" : "内科");
+    const dispatchDept = record.data.DISPATCH_DEPT || orderDept;
+    const originDetailId = String(record.id || `ORIGIN_${taskId}_${index}`);
+    const ledgerRecord = {
+      id: `DED_LEDGER_${taskId}_${originDetailId}`,
+      doNotIssue: Boolean(record.doNotIssue),
+      isRemoved: false,
       data: {
-        ...r.data,
-        DEDUCTION_DETAIL_ID: dedDetailId,
+        ...record.data,
+        DEDUCTION_DETAIL_ID: `DED_${monthClean}_${originDetailId}`,
         IS_INCLUDED_IN_DEDUCTION: "是",
-        ORIGIN_TASK_DETAIL_ID: r.id || `ORIGIN_${taskId}_${idx}`,
-        SEQ_NO: (idx + 1).toString(),
-        _PERSON_CATEGORY: r.data._PERSON_CATEGORY || personCategory,
-        _IS_ONLINE: r.data._IS_ONLINE || onlineOffline,
-        HOSPITAL_NO: r.data.HOSPITAL_NO || `ZY${monthClean}${(200 + idx).toString()}`,
-        PATIENT_NAME: r.data.PATIENT_NAME || "参保人",
-        ID_CARD: r.data.ID_CARD || `44010619800101${1000 + idx}`,
-        ADMIT_DATE: r.data.ADMIT_DATE || `${month}-01`,
-        DISCHARGE_DATE: r.data.DISCHARGE_DATE || `${month}-10`,
-        MEDICAL_CATEGORY: r.data.MEDICAL_CATEGORY || "住院",
-        PROJECT_NAME: r.data.HOSPITAL_ITEM_NAME || r.data.PROJECT_NAME || (isMed ? "注射用头孢他啶" : "胸部CT平扫"),
+        ORIGIN_TASK_DETAIL_ID: originDetailId,
+        SEQ_NO: String(index + 1),
+        _PERSON_CATEGORY: record.data._PERSON_CATEGORY || personCategory,
+        _IS_ONLINE: record.data._IS_ONLINE || onlineOffline,
+        HOSPITAL_NO: record.data.HOSPITAL_NO || `ZY${monthClean}${200 + index}`,
+        PATIENT_NAME: record.data.PATIENT_NAME || "参保人",
+        ID_CARD: record.data.ID_CARD || `44010619800101${1000 + index}`,
+        ADMIT_DATE: record.data.ADMIT_DATE || `${belongingMonth}-01`,
+        DISCHARGE_DATE: record.data.DISCHARGE_DATE || `${belongingMonth}-10`,
+        MEDICAL_CATEGORY: record.data.MEDICAL_CATEGORY || "住院",
+        PROJECT_NAME: record.data.HOSPITAL_ITEM_NAME || record.data.PROJECT_NAME || (isMed ? "注射用头孢他啶" : "胸部CT平扫"),
         VIOLATION_AMOUNT: violationAmt.toFixed(2),
-        VIOLATION_DESC: r.data.VIOLATION_DESC || "过度检查/超限定用药",
+        VIOLATION_DESC: record.data.VIOLATION_DESC || "过度检查/超限定用药",
         ORDER_DEPT: orderDept,
         EXECUTE_DEPT: execDept,
         DISPATCH_DEPT: dispatchDept,
-        DOCTOR_NAME: r.data.DOCTOR_NAME || (idx % 2 === 0 ? "赵医生" : "钱医生"),
+        DOCTOR_NAME: record.data.DOCTOR_NAME || (index % 2 === 0 ? "赵医生" : "钱医生"),
         _DEDUCTION_TARGET: orderDept,
         VIOLATION_AMOUNT_2: violationAmt.toFixed(2),
-        _DEDUCTION_AMOUNT: totalItemDeduction.toFixed(2),
-        _DEDUCTION_MED_COM: dMedCom.toFixed(2),
-        _DEDUCTION_OTHER: dOther.toFixed(2),
+        _DEDUCTION_AMOUNT: roundMoney(med + other).toFixed(2),
+        _DEDUCTION_MED_COM: med.toFixed(2),
+        _DEDUCTION_OTHER: other.toFixed(2),
         _PROJECT_CLASS: isMed ? "西药" : "诊疗项目",
         REMARK: "科室确认接受核减，系统已生成扣减明细",
         IS_APPEAL: "不申诉",
-        _DATA_SOURCE: `审核任务自动生成（${taskName}）`
+        _DATA_SOURCE: `审核任务自动生成（${taskName}）`,
       },
       evidence: [],
       fillStatus: 2,
@@ -214,94 +248,135 @@ export function generateFreshRecordsForTask(taskId: string): { records: any[]; c
       submitter: "系统生成",
       updateTime: new Date().toLocaleString(),
       dispatchStatus: "已下发",
-      isRemoved: false
+    };
+    return {
+      id: ledgerRecord.id,
+      sourceTaskId: taskId,
+      originDetailId,
+      businessCategory,
+      belongingMonth,
+      record: ledgerRecord,
     };
   });
 
+  const ledger = readLedgerFile();
+  ledger.tasks[taskId] = entries;
+  writeLedgerFile(ledger);
+
+  const metaMap = getGeneratedTaskMetaMap();
+  const totalAmount = roundMoney(totalDeduction);
+  metaMap[taskId] = {
+    taskId,
+    taskName,
+    businessCategory,
+    belongingMonth,
+    generatedAt: new Date().toLocaleString(),
+    recordCount: entries.length,
+    totalAmount,
+  };
+  localStorage.setItem(DEDUCTION_META_STORAGE_KEY, JSON.stringify(metaMap));
+  markGroupUnviewed(taskId, businessCategory, belongingMonth);
+
   return {
-    records: freshRecords,
-    count: freshRecords.length,
-    totalAmount: Math.round(totalDeduction * 100) / 100
+    count: entries.length,
+    totalAmount,
+    originIds: entries.map((entry) => entry.originDetailId),
   };
 }
 
-/**
- * Starts the deduction generation process for selected tasks.
- * Prevents concurrent execution.
- */
+export function collectDeductionsForEndedFeedbackTask(taskId: string) {
+  const tasks = mockApi.getTasks(1, 1000).data;
+  const current = tasks.find((item) => item.id === taskId);
+  const parentId = current?.parentId || taskId;
+  return replaceTaskDeductionLedger(parentId);
+}
+
+export function clearTaskDeductionSources(taskIds: string[]) {
+  const ids = new Set(taskIds);
+  const ledger = readLedgerFile();
+  ids.forEach((id) => {
+    delete ledger.tasks[id];
+  });
+  writeLedgerFile(ledger);
+  if (typeof localStorage === "undefined") return;
+  const meta = getGeneratedTaskMetaMap();
+  let changed = false;
+  ids.forEach((id) => {
+    if (meta[id]) {
+      delete meta[id];
+      changed = true;
+    }
+  });
+  if (changed) {
+    localStorage.setItem(DEDUCTION_META_STORAGE_KEY, JSON.stringify(meta));
+  }
+}
+
+export function loadDeductibleDetailRecords(task: {
+  id: string;
+  isManual?: boolean;
+  isDeductionOnly?: boolean;
+  templateId?: string;
+  businessCategory?: string;
+}): any[] {
+  const ledger = readLedgerFile();
+  if (Object.prototype.hasOwnProperty.call(ledger.tasks, task.id)) {
+    return (ledger.tasks[task.id] || [])
+      .map((entry) => entry.record)
+      .filter((record) => record?.data && !record.isRemoved && record.data.IS_INCLUDED_IN_DEDUCTION !== "否");
+  }
+  const details = mockApi.getTaskDetailRecords(task.id, true) || [];
+  return details.filter((record: any) => {
+    if (!record?.data || record.isRemoved || record.data.IS_INCLUDED_IN_DEDUCTION === "否") return false;
+    if (task.isManual || task.isDeductionOnly || task.templateId === "TPL_DED_CUSTOM" || task.businessCategory === "其他分类") {
+      return true;
+    }
+    if (record.data._PROJECT_CLASS) return true;
+    return normalizeAppeal(record.data.IS_APPEAL) === "不申诉";
+  });
+}
+
 export function startDeductionGeneration(taskIds: string[]): Promise<boolean> {
   if (runtimeState.isGenerating) {
     return Promise.reject(new Error("当前有在途的生成任务正在执行，请勿重复操作"));
   }
-
   if (!taskIds || taskIds.length === 0) {
     return Promise.reject(new Error("请选择至少一个已结束的任务"));
   }
 
   const allTasks = mockApi.getTasks(1, 1000).data;
-  const targetTasks = allTasks.filter(t => taskIds.includes(t.id));
+  const targetTasks = allTasks.filter((task) => taskIds.includes(task.id) && isEligibleEndedFeedbackTask(task));
+  if (targetTasks.length === 0) {
+    return Promise.reject(new Error("请选择至少一个已结束的医保审核反馈任务"));
+  }
 
   runtimeState = {
     isGenerating: true,
     isCompleted: false,
     generatingCount: targetTasks.length,
-    selectedTaskIds: taskIds
+    selectedTaskIds: targetTasks.map((task) => task.id),
   };
   notifyListeners();
 
   return new Promise((resolve) => {
-    // 模拟约 1.2 秒的极简后台执行
     setTimeout(() => {
-      const metaMap = getGeneratedTaskMetaMap();
-      const nowStr = new Date().toLocaleString();
-
-      targetTasks.forEach(task => {
-        const { records, count, totalAmount } = generateFreshRecordsForTask(task.id);
-
-        // 替换旧明细
-        mockApi.updateTaskDetails(task.id, records);
-
-        const allTemplates = mockApi.getTemplates();
-        const tpl = allTemplates.find(tp => tp.id === task.templateId);
-        const bc = task.businessCategory || tpl?.businessCategory || "广州医保（线下）";
-        const month = task.belongingMonth || "2024-03";
-
-        metaMap[task.id] = {
-          taskId: task.id,
-          taskName: task.name,
-          businessCategory: bc,
-          belongingMonth: month,
-          generatedAt: nowStr,
-          recordCount: count,
-          totalAmount
-        };
-
-        // 标记为新生成（NEW徽标）
-        const viewedIds = JSON.parse(localStorage.getItem("viewed_deduction_tasks") || "[]");
-        const groupId = task.isManual ? task.id : `${bc}_${month}`;
-        const updatedViewed = viewedIds.filter((id: string) => id !== groupId && id !== task.id);
-        localStorage.setItem("viewed_deduction_tasks", JSON.stringify(updatedViewed));
+      targetTasks.forEach((task) => {
+        replaceTaskDeductionLedger(task.id);
       });
-
-      localStorage.setItem(META_STORAGE_KEY, JSON.stringify(metaMap));
-
       runtimeState = {
         isGenerating: false,
         isCompleted: true,
         generatingCount: targetTasks.length,
-        selectedTaskIds: []
+        selectedTaskIds: [],
       };
       notifyListeners();
       window.dispatchEvent(new Event("task_updated"));
-
-      // 4秒后清除完成状态
       setTimeout(() => {
         if (!runtimeState.isGenerating) {
           runtimeState.isCompleted = false;
           notifyListeners();
         }
       }, 4000);
-
       resolve(true);
     }, 1200);
   });
