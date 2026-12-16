@@ -21,7 +21,9 @@ import { Pagination } from "@/src/components/ui/Pagination";
 import { Modal } from "@/src/components/ui/Modal";
 import { toast } from "@/src/components/ui/Toast";
 import { mockApi, Task } from "@/src/lib/mockData";
-import { TASK_STATUS, DEPARTMENTS } from "@/src/lib/constants";
+import { DEPARTMENTS, SUBTASK_STATUS, isSecretaryRole, workflowStatusLabel, workflowStatusTone } from "@/src/lib/constants";
+import { deriveSubtaskStatus } from "@/src/lib/auditStateMachine";
+import { canSeeDispatchDepartment, getVisibleDepartmentNames } from "@/src/lib/medicalSecretaryStore";
 import { Link } from "react-router-dom";
 import { motion, AnimatePresence } from "motion/react";
 import { cn } from "@/src/lib/utils";
@@ -81,32 +83,29 @@ export function TaskFillReport() {
     // Filter by role and remove subtasks
     filteredData = filteredData.filter(t => !t.parentId);
 
-    if (role === "DEP_SURGERY" || role === "DEP_INTERNAL") {
-      const deptName = role === "DEP_SURGERY" ? "外科" : "内科";
+    if (isSecretaryRole(role)) {
+      const allTasks = mockApi.getTasks(1, 1000).data;
       filteredData = filteredData.filter(t => {
         const details = mockApi.getTaskDetailRecords(t.id, false);
-        return details.some((d: any) => d.data && d.data.DISPATCH_DEPT === deptName);
+        return details.some((detail: any) => canSeeDispatchDepartment(role, detail.data?.DISPATCH_DEPT));
       }).map(t => {
-        const details = mockApi.getTaskDetailRecords(t.id, false).filter((d: any) => d.data && d.data.DISPATCH_DEPT === deptName);
-        let aggStatus: string | number = 0; // Or UNFILLED
-        if (details.length > 0) {
-            const hasReject = details.some((d: any) => d.fillStatus === 3);
-            const allApprovedOrChanged = details.every((d: any) => d.fillStatus === 2 || d.fillStatus === 6);
-            const hasRevoked = details.some((d: any) => d.fillStatus === 4);
-            const hasSubmitted = details.some((d: any) => d.fillStatus === 1);
-            
-            if (hasReject) aggStatus = 3;
-            else if (hasRevoked) aggStatus = 4;
-            else if (hasSubmitted) aggStatus = 1;
-            else if (allApprovedOrChanged) aggStatus = 2;
-        }
-        return { ...t, subtaskStatus: aggStatus };
+        const visible = getVisibleDepartmentNames(role) ?? [];
+        const details = mockApi.getTaskDetailRecords(t.id, false).filter((detail: any) => visible.includes(detail.data?.DISPATCH_DEPT));
+        const child = allTasks.find((item) => item.parentId === t.id && visible.includes(item.departmentName || DEPARTMENTS[item.departmentId] || ""));
+        const derived = t.templateId === "TPL_DED"
+          ? (t.status === "END" ? "END" : (child?.readConfirmed || child?.status === "COMPLETE" ? "COMPLETE" : "FILLING"))
+          : (deriveSubtaskStatus(details, t.status === "END") ?? "FILLING");
+        return { ...t, subtaskStatus: derived, departmentNames: visible };
       });
     }
 
     // Manual filter for status if detailed filter is shown
     if (showDetailedFilter && filterStatus) {
-      filteredData = filteredData.filter(t => (t as any).subtaskStatus === filterStatus || t.status === filterStatus);
+      filteredData = filteredData.filter(t => {
+        const displayed = String((t as any).subtaskStatus || t.status);
+        if (filterStatus === "FILLING") return displayed === "FILLING" || displayed === "PUBLISH";
+        return displayed === filterStatus;
+      });
     }
 
     // Also hide parent tasks if they have sub-tasks? The prompt says admin sees all. Let's just show all for admin.
@@ -142,18 +141,20 @@ export function TaskFillReport() {
   const executeAction = () => {
     if (!confirmModal.taskId || !confirmModal.type) return;
     
+    const target = tasks.find((item) => item.id === confirmModal.taskId);
+    const departmentNames = isSecretaryRole(role) ? getVisibleDepartmentNames(role) : null;
     if (confirmModal.type === "submit") {
-      mockApi.updateTaskStatus(confirmModal.taskId, "SUBMITTED");
-      toast("提交成功", "success");
+      const result = mockApi.submitDepartmentRecords(confirmModal.taskId, departmentNames, role);
+      toast(result.ok ? "提交成功" : (result.reason || "提交失败"), result.ok ? "success" : "error");
     } else if (confirmModal.type === "read") {
-      mockApi.updateTaskStatus(confirmModal.taskId, "END");
-      toast("确认已读成功", "success");
+      const result = mockApi.confirmDepartmentRead(confirmModal.taskId, departmentNames, role);
+      toast(result.ok ? (result.ended ? "全部有效科室已读，任务已结束" : "确认已读成功") : (result.reason || "确认失败"), result.ok ? "success" : "error");
     } else if (confirmModal.type === "withdraw") {
-      if (confirmModal.taskId === "T1003") { // Special case for mock
-        toast("当前任务无可撤回数据", "info");
+      if (target?.templateId === "TPL_DED") {
+        toast("公示任务不支持撤回", "info");
       } else {
-        mockApi.updateTaskStatus(confirmModal.taskId, "PUBLISH");
-        toast("撤回成功", "success");
+        const result = mockApi.withdrawDepartmentRecords(confirmModal.taskId, departmentNames, role);
+        toast(result.ok ? "撤回成功" : (result.reason || "撤回失败"), result.ok ? "success" : "error");
       }
     }
     
@@ -191,8 +192,9 @@ export function TaskFillReport() {
         allRecords.forEach((r: any, idx: number) => {
           mockApi.saveTaskDetailRecord(targetId, {
             ...r,
-            fillStatus: 1,
-            auditStatus: 8,
+            fillStatus: 2,
+            auditStatus: 2,
+            manuallyEdited: true,
             evidence: r.evidence && r.evidence.length > 0 ? r.evidence : ["出院小结_核实证明.pdf"],
             submitter: "当前用户",
             data: {
@@ -242,25 +244,24 @@ export function TaskFillReport() {
     const rows = allRecords.map((r: any, idx: number) => {
       const getStatusLabel = (s: number) => {
         if (s === 0) return "未填报";
-        if (s === 1) return "已提交/已填报";
-        if (s === 5) return "AI填报";
-        if (s === 51) return "填报中";
-        if (s === 52) return "AI暂停";
-        if (s === 2) return "审核通过";
-        if (s === 6) return "审核变更";
-        if (s === 3) return "驳回";
-        if (s === 4) return "撤销";
-        return s || "未开始";
+        if (s === 1) return "AI填报";
+        if (s === 2) return "已填报";
+        if (s === 3) return "审核通过";
+        if (s === 4) return "审核变更";
+        if (s === 5) return "审核驳回";
+        if (s === 6) return "待审核";
+        if (s === 51) return "AI填报中";
+        if (s === 52) return "AI已暂停";
+        return "未填报";
       };
       
       const getAuditStatusLabel = (ast: number) => {
-        if (ast === 1) return "审批通过";
-        if (ast === 9) return "审核变更";
-        if (ast === 2) return "已驳回";
-        if (ast === 0) return "编辑待审核";
-        if (ast === 3) return "编辑待提交";
-        if (ast === 7) return "填报中";
-        if (ast === 8) return "填报待审核";
+        if (ast === 3) return "审核通过";
+        if (ast === 4) return "审核变更";
+        if (ast === 5) return "审核驳回";
+        if (ast === 6) return "待审核";
+        if (ast === 1) return "AI填报";
+        if (ast === 2) return "已填报";
         return "-";
       };
 
@@ -348,26 +349,11 @@ export function TaskFillReport() {
       key: "status", 
       title: "任务状态", 
       render: (t: Task) => {
-        const isDeptUser = role === "DEP_SURGERY" || role === "DEP_INTERNAL";
-        const statusValue = isDeptUser && (t as any).subtaskStatus ? (t as any).subtaskStatus : t.status;
-        const color = statusValue === "COMPLETE" || statusValue === "END" || statusValue === 2 ? "success" : 
-          statusValue === "PUBLISH" || statusValue === 0 ? "info" : 
-          statusValue === "SUBMITTED" || statusValue === 1 ? "warning" : 
-          statusValue === "WITHDRAWN" || statusValue === 3 ? "error" : "default";
-
-        let label = TASK_STATUS[t.status as keyof typeof TASK_STATUS] as string;
-        if (isDeptUser && (t as any).subtaskStatus) {
-            const ss = (t as any).subtaskStatus;
-            if (ss === 3) label = "驳回";
-            else if (ss === 4) label = "撤销";
-            else if (ss === 1) label = "已提交";
-            else if (ss === 2) label = "审核完成";
-            else if (ss === 0) label = "未填报";
-        }
-        
+        const isDeptUser = isSecretaryRole(role);
+        const statusValue = isDeptUser && (t as any).subtaskStatus ? String((t as any).subtaskStatus) : t.status;
         return (
-          <Badge status={color as any}>
-            {label}
+          <Badge status={workflowStatusTone(statusValue)}>
+            {workflowStatusLabel(statusValue)}
           </Badge>
         );
       }
@@ -386,27 +372,29 @@ export function TaskFillReport() {
           </Button>
         );
 
+        const displayed = isSecretaryRole(role) && (t as any).subtaskStatus ? String((t as any).subtaskStatus) : t.status;
+        const ended = t.status === "END" || displayed === "END";
+        const isDeduction = t.templateId === "TPL_DED";
+        const canSubmit = !ended && !isDeduction && (displayed === "FILLING" || displayed === "REJECTED" || displayed === "PUBLISH");
+        const canWithdraw = !ended && !isDeduction && displayed === "SUBMITTED";
+        const canRead = !ended && isDeduction && displayed !== "COMPLETE";
         return (
           <div className="flex items-center gap-1">
             {common}
-            {t.status === "PUBLISH" && t.templateId !== "TPL_DED" && (
+            {canSubmit && (
               <>
                 <Button variant="ghost" size="sm" onClick={() => handleUpload(t.id)} className="text-blue-600 h-7 px-2">上传申报</Button>
                 <Button variant="ghost" size="sm" onClick={() => handleAction("submit", t.id)} className="text-blue-600 h-7 px-2">提交审核</Button>
               </>
             )}
-            {t.status === "PUBLISH" && t.templateId === "TPL_DED" && (
+            {canRead && (
               <Button variant="ghost" size="sm" onClick={() => handleAction("read", t.id)} className="text-blue-600 h-7 px-2">确认已读</Button>
             )}
-            {t.status === "SUBMITTED" && t.templateId !== "TPL_DED" && (
+            {canWithdraw && (
               <Button variant="ghost" size="sm" onClick={() => handleAction("withdraw", t.id)} className="text-blue-600 h-7 px-2">撤回</Button>
             )}
-            {t.status === "WITHDRAWN" && t.templateId !== "TPL_DED" && (
-              <>
-                <Button variant="ghost" size="sm" onClick={() => handleUpload(t.id)} className="text-blue-600 h-7 px-2">上传申报</Button>
-                <Button variant="ghost" size="sm" onClick={() => handleAction("submit", t.id)} className="text-blue-600 h-7 px-2">提交审核</Button>
-                <Button variant="ghost" size="sm" onClick={() => setRejectModalId(t.id)} className="text-orange-600 h-7 px-2">驳回意见</Button>
-              </>
+            {displayed === "REJECTED" && !isDeduction && (
+              <Button variant="ghost" size="sm" onClick={() => setRejectModalId(t.id)} className="text-orange-600 h-7 px-2">驳回意见</Button>
             )}
           </div>
         );
@@ -559,7 +547,7 @@ export function TaskFillReport() {
                         placeholder="请选择"
                         options={[
                           { label: "请选择", value: "" },
-                          ...Object.entries(TASK_STATUS).filter(([key]) => key !== 'CREATE').map(([key, label]) => ({
+                          ...Object.entries(SUBTASK_STATUS).map(([key, label]) => ({
                             label,
                             value: key
                           }))

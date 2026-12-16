@@ -1,10 +1,11 @@
 import React, { useState } from "react";
 import { CheckCircle2, MessageCircleQuestion, FileEdit, Calculator, ShieldCheck } from "lucide-react";
 import { useUser } from "@/src/lib/userContext";
+import { isManagementRole } from "@/src/lib/constants";
 
 export function OperateIns() {
   const { role } = useUser();
-  const isAdmin = role === "ADMIN";
+  const isAdmin = isManagementRole(role);
   const [activeTab, setActiveTab] = useState<"admin" | "secretary">(isAdmin ? "admin" : "secretary");
 
   // React to role changes

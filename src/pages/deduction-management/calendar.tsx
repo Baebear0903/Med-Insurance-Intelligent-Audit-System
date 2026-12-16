@@ -20,6 +20,9 @@ export default function DeductionCalendar() {
 
   useEffect(() => {
     loadData();
+    const handleUpdated = () => loadData();
+    window.addEventListener("task_updated", handleUpdated);
+    return () => window.removeEventListener("task_updated", handleUpdated);
   }, [year]);
 
   const loadData = () => {

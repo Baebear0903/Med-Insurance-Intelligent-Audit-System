@@ -10,17 +10,17 @@
 
 | 菜单层级 | 路由路径 | 页面文件 | 当前角色 | 目标角色（M2/M4） |
 | :--- | :--- | :--- | :--- | :--- |
-| 任务列表 | `/task-management/task-list/index` | `src/pages/task-management/task-list/index.tsx` | `ADMIN` | 系统管理员、医保管理员 |
-| 任务填报 | `/task-fill-report/departments/index` | `src/pages/task-fill-report/departments/index.tsx` | 全角色 | **系统管理员、医保秘书**（医保管理员关闭） |
-| 数据审核 | `/data-review/index` | `src/pages/data-review/index.tsx` | `ADMIN` | 系统管理员、医保管理员 |
-| 院内扣减管理 | `/deduction-management/index` | `src/pages/deduction-management/index.tsx` | `ADMIN` | 系统管理员、医保管理员 |
+| 任务列表 | `/task-management/task-list/index` | `src/pages/task-management/task-list/index.tsx` | 系统管理员、医保管理员 | 系统管理员、医保管理员 |
+| 任务填报 | `/task-fill-report/departments/index` | `src/pages/task-fill-report/departments/index.tsx` | 系统管理员、医保秘书 | **系统管理员、医保秘书**（医保管理员关闭） |
+| 数据审核 | `/data-review/index` | `src/pages/data-review/index.tsx` | 系统管理员、医保管理员 | 系统管理员、医保管理员 |
+| 院内扣减管理 | `/deduction-management/index` | `src/pages/deduction-management/index.tsx` | 系统管理员、医保管理员 | 系统管理员、医保管理员 |
 | 医保知识 › 医保规则 *(M4 新增)* | `/knowledge/medical-rules/index` | `src/pages/knowledge/medical-rules/index.tsx` *(待建)* | — | 系统管理员、医保管理员 |
 | 操作指引 | `/operateIns/index` | `src/pages/operateIns/index.tsx` | 全角色 | 全角色 |
-| 配置中心 › 审核模板配置 | `/review-template/index` | `src/pages/review-template/index.tsx` | `ADMIN` | 系统管理员、医保管理员 |
-| 配置中心 › 策略中心 *(已淘汰)* | `/intelligent-fill/index` | `src/pages/intelligent-fill/index.tsx` | `ADMIN` | **M5 下线移除** |
-| 配置中心 › 医保秘书配置 | `/medical-secretary-config/index` | `src/pages/medical-secretary-config/index.tsx` | `ADMIN` | 系统管理员、医保管理员 |
-| 配置中心 › 科室映射配置 | `/mapping-config/index` | `src/pages/mapping-config/index.tsx` | `ADMIN` | 系统管理员、医保管理员 |
-| 配置中心 › 业务分类配置 | `/insurance-category-config/index` | `src/pages/insurance-category-config/index.tsx` | `ADMIN` | 系统管理员、医保管理员 |
+| 配置中心 › 审核模板配置 | `/review-template/index` | `src/pages/review-template/index.tsx` | 系统管理员、医保管理员 | 系统管理员、医保管理员 |
+| 配置中心 › 策略中心 *(已淘汰)* | `/intelligent-fill/index` | `src/pages/intelligent-fill/index.tsx` | 系统管理员、医保管理员 | **M5 下线移除** |
+| 配置中心 › 医保秘书配置 | `/medical-secretary-config/index` | `src/pages/medical-secretary-config/index.tsx` | 系统管理员、医保管理员 | 系统管理员、医保管理员 |
+| 配置中心 › 科室映射配置 | `/mapping-config/index` | `src/pages/mapping-config/index.tsx` | 系统管理员、医保管理员 | 系统管理员、医保管理员 |
+| 配置中心 › 业务分类配置 | `/insurance-category-config/index` | `src/pages/insurance-category-config/index.tsx` | 系统管理员、医保管理员 | 系统管理员、医保管理员 |
 
 ### 隐藏子路由（须在 `activeMenuMap` 维护父菜单高亮）
 
@@ -43,13 +43,15 @@
 
 | 存储模块 | 源码位置 | 当前 Key（含遗留分裂风险） | 备注 |
 | :--- | :--- | :--- | :--- |
-| 全局演示版本重置 | `src/lib/mockData.ts` | `STORAGE_KEYS.MOCK_DATA_VERSION`（`mock_data_version` = `"v34"`） | 版本变更时执行 `localStorage.clear()` 重种种子 |
+| 全局演示版本重置 | `src/lib/mockData.ts` | `STORAGE_KEYS.MOCK_DATA_VERSION`（`mock_data_version` = `"v35"`） | 版本变更时执行 `localStorage.clear()` 重种种子 |
+| V1.1 状态机 | `src/lib/auditStateMachine.ts` | 无独立存储键 | 明细 7 态、科室子任务 5 态、主任务 5 态及直审/提交/撤回/切科纯函数 |
+| 状态机校验 | `scripts/verify-v11-state-machine.ts` | 无 | `npx tsx scripts/verify-v11-state-machine.ts` |
 | 主/子任务列表 | `src/lib/mockData.ts` | `STORAGE_KEYS.TASKS`（`tasks_v27`） | 页面通过 `mockApi.createTask` / `endTask` / `deleteTask` / `syncTaskStatus` 读写，禁止裸读 `localStorage` |
 | 任务明细 | `src/lib/mockData.ts` | `STORAGE_KEYS.taskDetails(taskId)`（`task_records_v26_${taskId}`） | 统一收口通过 `mockApi` 读写 |
 | 模板与汇报记录 | `src/lib/mockData.ts` | `STORAGE_KEYS.TEMPLATES`（`templates_v26`）、`STORAGE_KEYS.RECORDS`（`records_v26`） | 已收口至 `STORAGE_KEYS` |
 | 扣减生成元数据 | `src/lib/deductionGenerationStore.ts` | `deduction_generation_meta_v1`、`viewed_deduction_tasks` | 已结束任务手动生成/重生成扣减追踪 |
 | 医保业务分类 | `src/lib/insuranceCategoryStore.ts` | `insurance_categories_config` | 19 项内置分类 + 动态扩展配置 |
-| 医保秘书配置 | `src/lib/medicalSecretaryStore.ts` | `medical_secretaries_config_v1` | 外部门户用户 ↔ 院内分管科室一对多绑定 |
+| 医保秘书配置 | `src/lib/medicalSecretaryStore.ts` | `medical_secretaries_v4` | 外部门户用户 ↔ 院内分管科室一对多绑定；演示身份另含外科/内科种子可见范围 |
 | 异步解析模拟 | `src/lib/taskParsingStore.ts` | 内存 + 事件同步 | 导入解析中过渡态 |
 | 导入校验记录 | `src/components/ImportRecordsView.tsx`、`DeductionImportRecordsView.tsx` | `task_import_records_v3` 等 | 任务与扣减导入问题数据记录 |
 | 医保规则库 *(M4 新增)* | `src/lib/medicalRuleStore.ts` *(待建)* | `medical_rules_v1`、`medical_rule_categories_v1` | 规则与规则类型草稿/发布/停用存储 |

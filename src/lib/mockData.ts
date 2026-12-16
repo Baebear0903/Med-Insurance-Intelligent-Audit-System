@@ -1,5 +1,22 @@
-import { TASK_STATUS, AUDIT_STATUS, FILL_STATUS, DEPARTMENTS } from "./constants";
+import { DEPARTMENTS, Role, TaskWorkflowStatus } from "./constants";
 import { generateManualDeductionRecords } from "./manualDeductionHelper";
+import {
+  BusinessSnapshot,
+  DetailLike,
+  applyAiResult,
+  auditDetail,
+  canOverwriteByImport,
+  deriveMainTaskStatus,
+  deriveSubtaskStatus,
+  effectiveDepartmentNames,
+  isEffectiveDetail,
+  isTerminalDetailStatus,
+  shouldAutoEndPublicity,
+  submitDepartment,
+  switchDetailDepartment,
+  withdrawDepartment,
+  saveDraft,
+} from "./auditStateMachine";
 
 export const STORAGE_KEYS = {
   MOCK_DATA_VERSION: "mock_data_version",
@@ -9,7 +26,7 @@ export const STORAGE_KEYS = {
   taskDetails: (taskId: string) => `task_records_v26_${taskId}`,
 } as const;
 
-const MOCK_DATA_VERSION = "v34";
+const MOCK_DATA_VERSION = "v35";
 
 if (typeof window !== 'undefined') {
   if (localStorage.getItem(STORAGE_KEYS.MOCK_DATA_VERSION) !== MOCK_DATA_VERSION) {
@@ -25,7 +42,7 @@ export interface Task {
   departmentId: keyof typeof DEPARTMENTS;
   templateId: string;
   templateName: string;
-  status: keyof typeof TASK_STATUS;
+  status: TaskWorkflowStatus;
   creator: string;
   createTime: string;
   updateTime: string;
@@ -38,13 +55,15 @@ export interface Task {
   belongingMonth?: string; // Format: YYYY-MM
   isManual?: boolean;
   isDeductionOnly?: boolean;
+  readConfirmed?: boolean;
+  departmentName?: string;
 }
 
 export interface ReviewRecord {
   id: string;
   taskId: string;
-  auditStatus: keyof typeof AUDIT_STATUS;
-  fillStatus: keyof typeof FILL_STATUS;
+  auditStatus: number;
+  fillStatus: number;
   submitter: string;
   submitTime: string;
   auditor: string;
@@ -97,8 +116,8 @@ const INITIAL_TASKS: Task[] = [
   { id: "T_2024_02_GZ_0", parentId: "T_2024_02_GZ", name: "2024年02月广州医保线下反馈核查 - 外科", year: "2024", departmentId: 3, templateId: "TPL_GZ_YB", templateName: "广州医保（线下）反馈", belongingMonth: "2024-02", status: "END", creator: "管理员", createTime: "2024-02-01 09:00", updateTime: "2024-02-10 09:00", dueDate: "2024-02-28" },
   { id: "T_2024_02_GZ_1", parentId: "T_2024_02_GZ", name: "2024年02月广州医保线下反馈核查 - 内科", year: "2024", departmentId: 4, templateId: "TPL_GZ_YB", templateName: "广州医保（线下）反馈", belongingMonth: "2024-02", status: "END", creator: "管理员", createTime: "2024-02-01 09:00", updateTime: "2024-02-10 09:00", dueDate: "2024-02-28" },
   { id: "T_2024_02_DED", name: "2024年02月医保院内扣减", year: "2024", departmentId: 1, templateId: "TPL_DED", templateName: "医保院内扣减", belongingMonth: "2024-02", status: "PUBLISH", creator: "管理员", createTime: "2024-02-20 09:00", updateTime: "2024-02-20 09:00", dueDate: "2024-02-28" },
-  { id: "T_2024_02_DED_0", parentId: "T_2024_02_DED", name: "2024年02月医保院内扣减 - 外科", year: "2024", departmentId: 3, templateId: "TPL_DED", templateName: "医保院内扣减", belongingMonth: "2024-02", status: "END", creator: "管理员", createTime: "2024-02-20 09:00", updateTime: "2024-02-22 09:00", dueDate: "2024-02-28" },
-  { id: "T_2024_02_DED_1", parentId: "T_2024_02_DED", name: "2024年02月医保院内扣减 - 内科", year: "2024", departmentId: 4, templateId: "TPL_DED", templateName: "医保院内扣减", belongingMonth: "2024-02", status: "PUBLISH", creator: "管理员", createTime: "2024-02-20 09:00", updateTime: "2024-02-20 09:00", dueDate: "2024-02-28" },
+  { id: "T_2024_02_DED_0", parentId: "T_2024_02_DED", name: "2024年02月医保院内扣减 - 外科", year: "2024", departmentId: 3, templateId: "TPL_DED", templateName: "医保院内扣减", belongingMonth: "2024-02", status: "COMPLETE", readConfirmed: true, creator: "管理员", createTime: "2024-02-20 09:00", updateTime: "2024-02-22 09:00", dueDate: "2024-02-28" },
+  { id: "T_2024_02_DED_1", parentId: "T_2024_02_DED", name: "2024年02月医保院内扣减 - 内科", year: "2024", departmentId: 4, templateId: "TPL_DED", templateName: "医保院内扣减", belongingMonth: "2024-02", status: "FILLING", readConfirmed: false, creator: "管理员", createTime: "2024-02-20 09:00", updateTime: "2024-02-20 09:00", dueDate: "2024-02-28" },
 
   { id: "T_2024_03_GZ", name: "2024年03月广州医保线下反馈核查", year: "2024", departmentId: 1, templateId: "TPL_GZ_YB", templateName: "广州医保（线下）反馈", belongingMonth: "2024-03", status: "END", creator: "管理员", createTime: "2024-03-01 09:00", updateTime: "2024-03-10 09:00", dueDate: "2024-03-31" },
   { id: "T_2024_03_GZ_0", parentId: "T_2024_03_GZ", name: "2024年03月广州医保线下反馈核查 - 外科", year: "2024", departmentId: 3, templateId: "TPL_GZ_YB", templateName: "广州医保（线下）反馈", belongingMonth: "2024-03", status: "END", creator: "管理员", createTime: "2024-03-01 09:00", updateTime: "2024-03-10 09:00", dueDate: "2024-03-31" },
@@ -106,11 +125,11 @@ const INITIAL_TASKS: Task[] = [
   
   { id: "T_2024_04_GZ", name: "2024年04月广州医保线下反馈核查", year: "2024", departmentId: 1, templateId: "TPL_GZ_YB", templateName: "广州医保（线下）反馈", belongingMonth: "2024-04", status: "PUBLISH", creator: "管理员", createTime: "2024-04-01 09:00", updateTime: "2024-04-10 09:00", dueDate: "2024-04-30" },
   { id: "T_2024_04_GZ_0", parentId: "T_2024_04_GZ", name: "2024年04月广州医保线下反馈核查 - 外科", year: "2024", departmentId: 3, templateId: "TPL_GZ_YB", templateName: "广州医保（线下）反馈", belongingMonth: "2024-04", status: "SUBMITTED", creator: "管理员", createTime: "2024-04-01 09:00", updateTime: "2024-04-10 09:00", dueDate: "2024-04-30" },
-  { id: "T_2024_04_GZ_1", parentId: "T_2024_04_GZ", name: "2024年04月广州医保线下反馈核查 - 内科", year: "2024", departmentId: 4, templateId: "TPL_GZ_YB", templateName: "广州医保（线下）反馈", belongingMonth: "2024-04", status: "PUBLISH", creator: "管理员", createTime: "2024-04-01 09:00", updateTime: "2024-04-10 09:00", dueDate: "2024-04-30" },
+  { id: "T_2024_04_GZ_1", parentId: "T_2024_04_GZ", name: "2024年04月广州医保线下反馈核查 - 内科", year: "2024", departmentId: 4, templateId: "TPL_GZ_YB", templateName: "广州医保（线下）反馈", belongingMonth: "2024-04", status: "FILLING", creator: "管理员", createTime: "2024-04-01 09:00", updateTime: "2024-04-10 09:00", dueDate: "2024-04-30" },
   
   { id: "T_2024_05_GZ", name: "2024年05月广州医保线下反馈核查", year: "2024", departmentId: 1, templateId: "TPL_GZ_YB", templateName: "广州医保（线下）反馈", belongingMonth: "2024-05", status: "PUBLISH", creator: "管理员", createTime: "2024-05-01 09:00", updateTime: "2024-05-10 09:00", dueDate: "2024-05-31" },
-  { id: "T_2024_05_GZ_0", parentId: "T_2024_05_GZ", name: "2024年05月广州医保线下反馈核查 - 外科", year: "2024", departmentId: 3, templateId: "TPL_GZ_YB", templateName: "广州医保（线下）反馈", belongingMonth: "2024-05", status: "PUBLISH", creator: "管理员", createTime: "2024-05-01 09:00", updateTime: "2024-05-10 09:00", dueDate: "2024-05-31" },
-  { id: "T_2024_05_GZ_1", parentId: "T_2024_05_GZ", name: "2024年05月广州医保线下反馈核查 - 内科", year: "2024", departmentId: 4, templateId: "TPL_GZ_YB", templateName: "广州医保（线下）反馈", belongingMonth: "2024-05", status: "PUBLISH", creator: "管理员", createTime: "2024-05-01 09:00", updateTime: "2024-05-10 09:00", dueDate: "2024-05-31" },
+  { id: "T_2024_05_GZ_0", parentId: "T_2024_05_GZ", name: "2024年05月广州医保线下反馈核查 - 外科", year: "2024", departmentId: 3, templateId: "TPL_GZ_YB", templateName: "广州医保（线下）反馈", belongingMonth: "2024-05", status: "FILLING", creator: "管理员", createTime: "2024-05-01 09:00", updateTime: "2024-05-10 09:00", dueDate: "2024-05-31" },
+  { id: "T_2024_05_GZ_1", parentId: "T_2024_05_GZ", name: "2024年05月广州医保线下反馈核查 - 内科", year: "2024", departmentId: 4, templateId: "TPL_GZ_YB", templateName: "广州医保（线下）反馈", belongingMonth: "2024-05", status: "FILLING", creator: "管理员", createTime: "2024-05-01 09:00", updateTime: "2024-05-10 09:00", dueDate: "2024-05-31" },
   
   { id: "T_2024_06_GZ", name: "2024年06月广州医保线下反馈核查", year: "2024", departmentId: 1, templateId: "TPL_GZ_YB", templateName: "广州医保（线下）反馈", belongingMonth: "2024-06", status: "CREATE", creator: "管理员", createTime: "2024-06-01 09:00", updateTime: "2024-06-10 09:00", dueDate: "2024-06-30" },
 ];
@@ -118,9 +137,9 @@ const INITIAL_TASKS: Task[] = [
 const INITIAL_REPORTS: ReviewRecord[] = INITIAL_TASKS.filter(t => t.parentId).map(t => ({
     id: "R_" + t.id,
     taskId: t.id,
-    auditStatus: t.status === "END" ? 1 : (t.status === "SUBMITTED" ? 8 : 7) as any,
-    fillStatus: t.status === "END" ? 2 : (t.status === "SUBMITTED" ? 1 : 0),
-    submitter: t.status === "END" || t.status === "SUBMITTED" ? "专管员" : "-",
+    auditStatus: t.status === "END" || t.status === "COMPLETE" ? 3 : (t.status === "SUBMITTED" ? 6 : 0),
+    fillStatus: t.status === "END" || t.status === "COMPLETE" ? 3 : (t.status === "SUBMITTED" ? 6 : 0),
+    submitter: t.status === "END" || t.status === "SUBMITTED" || t.status === "COMPLETE" ? "医保秘书" : "-",
     submitTime: t.status === "END" || t.status === "SUBMITTED" ? t.updateTime : "-",
     auditor: t.status === "END" ? "管理员" : "-",
     auditTime: t.status === "END" ? t.updateTime : "-"
@@ -276,15 +295,15 @@ function generateGZRecords(month: string, isAiCompleted: boolean = false) {
                 },
                 isAiFilled: true,
                 evidence: appealAttachment ? [appealAttachment] : [],
-                fillStatus: 2, 
-                auditStatus: 1, 
+                fillStatus: appealVal ? 1 : 0,
+                auditStatus: appealVal ? 1 : 0,
                 submitter: "系统", 
                 updateTime: `2024-${dateMonth}-15 14:00`,
             } : {
                 isAiFilled: false,
                 evidence: [],
-                fillStatus: 0, 
-                auditStatus: 7, 
+                fillStatus: 0,
+                auditStatus: 0,
                 submitter: "-", 
                 updateTime: "-", 
             }),
@@ -344,8 +363,8 @@ function generateDEDRecords(month: string, isAiCompleted: boolean = false) {
                 _DATA_SOURCE: `2024年${dateMonth}月医保院内扣减公示`
             }, 
             evidence: [], 
-            fillStatus: isAiCompleted ? 2 : 0, 
-            auditStatus: isAiCompleted ? 1 : 7, 
+            fillStatus: isAiCompleted && appealVal ? 1 : 0,
+            auditStatus: isAiCompleted && appealVal ? 1 : 0, 
             submitter: isAiCompleted ? "系统" : "-", 
             updateTime: isAiCompleted ? `2024-${dateMonth}-20 14:00` : "-", 
             dispatchStatus: "已下发" 
@@ -355,39 +374,38 @@ function generateDEDRecords(month: string, isAiCompleted: boolean = false) {
 }
 
 const ALL_MOCK_DETAILS: Record<string, any[]> = {
-    "task_records_T_2024_01_GZ": generateGZRecords("1", true).map((r, i) => i % 3 === 0 ? { ...r, fillStatus: 6, auditStatus: 9 } : r).map((r, i) => i === 11 ? { ...r, doNotIssue: true } : r),
-    "task_records_T_2024_02_GZ": generateGZRecords("2", true).map((r, i) => i % 3 === 0 ? { ...r, fillStatus: 6, auditStatus: 9 } : r).map((r, i) => i === 11 ? { ...r, doNotIssue: true } : r),
-    "task_records_T_2024_03_GZ": generateGZRecords("3", true).map((r, i) => i % 3 === 0 ? { ...r, fillStatus: 6, auditStatus: 9 } : r).map((r, i) => i === 11 ? { ...r, doNotIssue: true } : r),
-    "task_records_T_2024_04_GZ": generateGZRecords("4", false).map((r, i) => r.data.DISPATCH_DEPT === "内科" ? { 
-      ...r, 
-      fillStatus: 0, 
-      auditStatus: 7, 
-      submitter: "-", 
-      submitTime: "-", 
-      auditor: "-", 
-      auditTime: "-" 
-    } : { 
-      ...r, 
-      fillStatus: 8, 
-      auditStatus: 8, 
-      submitter: "专管员", 
-      submitTime: "2024-04-15 14:00",
-      data: {
-        ...r.data,
-        IS_APPEAL: i % 2 === 0 ? "申诉" : "不申诉",
-        APPEAL_REASON: i % 2 === 0 ? "经外科科室复核，患者术后指征明确，符合用药与检查规范。" : "",
-        APPEAL_REMARK: i % 2 === 0 ? "已调取住院小结，请医保办复核" : "经科室核对无误，该项目使用超出单日限额，确认接受核减。",
-        APPEAL_ATTACHMENT: i % 2 === 0 ? `${r.data.PATIENT_NAME}_住院小结及用药记录.pdf` : ""
-      },
-      evidence: i % 2 === 0 ? [`${r.data.PATIENT_NAME}_住院小结及用药记录.pdf`] : []
+    "task_records_T_2024_01_GZ": generateGZRecords("1", true).map((r, i) => i % 3 === 0 ? { ...r, fillStatus: 4, auditStatus: 4 } : { ...r, fillStatus: 3, auditStatus: 3 }).map((r, i) => i === 11 ? { ...r, doNotIssue: true } : r),
+    "task_records_T_2024_02_GZ": generateGZRecords("2", true).map((r, i) => i % 3 === 0 ? { ...r, fillStatus: 4, auditStatus: 4 } : { ...r, fillStatus: 3, auditStatus: 3 }).map((r, i) => i === 11 ? { ...r, doNotIssue: true } : r),
+    "task_records_T_2024_03_GZ": generateGZRecords("3", true).map((r, i) => i % 3 === 0 ? { ...r, fillStatus: 4, auditStatus: 4 } : { ...r, fillStatus: 3, auditStatus: 3 }).map((r, i) => i === 11 ? { ...r, doNotIssue: true } : r),
+    "task_records_T_2024_04_GZ": generateGZRecords("4", false).map((r, i) => {
+      if (r.data.DISPATCH_DEPT === "内科") {
+        return { ...r, fillStatus: 0, auditStatus: 0, submitter: "-", submitTime: "-", auditor: "-", auditTime: "-" };
+      }
+      const appeal = i % 2 === 0 ? "申诉" : "不申诉";
+      const reason = i % 2 === 0 ? "经外科科室复核，患者术后指征明确，符合用药与检查规范。" : "";
+      const remark = i % 2 === 0 ? "已调取住院小结，请医保办复核" : "经科室核对无误，该项目使用超出单日限额，确认接受核减。";
+      const attachment = i % 2 === 0 ? `${r.data.PATIENT_NAME}_住院小结及用药记录.pdf` : "";
+      return {
+        ...r,
+        fillStatus: 6,
+        auditStatus: 6,
+        manuallyEdited: true,
+        statusBeforeSubmit: 2,
+        submitSnapshot: { isAppeal: appeal, appealReason: reason, appealRemark: remark, attachment },
+        submitter: "医保秘书",
+        submitTime: "2024-04-15 14:00",
+        data: { ...r.data, IS_APPEAL: appeal, APPEAL_REASON: reason, APPEAL_REMARK: remark, APPEAL_ATTACHMENT: attachment },
+        evidence: attachment ? [attachment] : [],
+      };
     }).map((r, i) => i === 11 ? { ...r, doNotIssue: true } : r),
-    "task_records_T_2024_05_GZ": generateGZRecords("5", false).map((r, i) => r.data.DISPATCH_DEPT === "内科" ? { 
-      ...r, 
-      fillStatus: 1, 
-      auditStatus: 8, 
-      submitter: "专管员", 
-      submitTime: "2024-05-15 14:00", 
-      auditor: "-", 
+    "task_records_T_2024_05_GZ": generateGZRecords("5", false).map((r, i) => r.data.DISPATCH_DEPT === "内科" ? {
+      ...r,
+      fillStatus: 2,
+      auditStatus: 2,
+      manuallyEdited: true,
+      submitter: "医保秘书",
+      submitTime: "2024-05-15 14:00",
+      auditor: "-",
       auditTime: "-",
       data: {
         ...r.data,
@@ -395,40 +413,168 @@ const ALL_MOCK_DETAILS: Record<string, any[]> = {
         APPEAL_REASON: i % 2 === 0 ? "临床诊疗指征明确" : "",
         APPEAL_REMARK: i % 2 === 0 ? "" : "接受核减",
       }
-    } : { 
-      ...r, 
-      fillStatus: 0, 
-      auditStatus: 7, 
-      submitter: "-", 
-      submitTime: "-", 
-      auditor: "-", 
-      auditTime: "-" 
+    } : {
+      ...r,
+      fillStatus: 0,
+      auditStatus: 0,
+      submitter: "-",
+      submitTime: "-",
+      auditor: "-",
+      auditTime: "-"
     }).map((r, i) => i === 11 ? { ...r, doNotIssue: true } : r),
-    "task_records_T_2024_06_GZ": generateGZRecords("6", false).map((r) => ({ ...r, fillStatus: 0, auditStatus: 7, submitter: "-", submitTime: "-", auditor: "-", auditTime: "-" })).map((r, i) => i === 11 ? { ...r, doNotIssue: true } : r),
+    "task_records_T_2024_06_GZ": generateGZRecords("6", false).map((r) => ({ ...r, fillStatus: 0, auditStatus: 0, submitter: "-", submitTime: "-", auditor: "-", auditTime: "-" })).map((r, i) => i === 11 ? { ...r, doNotIssue: true } : r),
 };
 
 ALL_MOCK_DETAILS["task_records_T_2024_01_DED"] = generateDEDRecords("1", true).map((r, i) => i === 11 ? { ...r, doNotIssue: true } : r);
 ALL_MOCK_DETAILS["task_records_T_2024_02_DED"] = generateDEDRecords("2", false).map((r, i) => i === 11 ? { ...r, doNotIssue: true } : r);
 ALL_MOCK_DETAILS["task_records_T_MANUAL_DEFAULT_01"] = generateManualDeductionRecords("其他分类", "2024-03", 6);
 
-function applyDerivedParentStatus(task: Task, tasks: Task[]) {
-  if (task.parentId) return;
-  const children = tasks.filter((item) => item.parentId === task.id);
-  if (children.length === 0) return;
+const DEPT_ID_BY_NAME: Record<string, Task["departmentId"]> = {
+  医保办: 1,
+  外科: 3,
+  内科: 4,
+};
 
-  const allEnd = children.every((child) => child.status === "END");
-  const allCompleteOrEnd = children.every((child) => child.status === "COMPLETE" || child.status === "END");
-  const allSubmittedOrEnd = children.every((child) => child.status === "SUBMITTED" || child.status === "END");
+function notifyTasksUpdated() {
+  if (typeof window !== "undefined") window.dispatchEvent(new Event("task_updated"));
+}
 
-  if (allEnd) {
-    task.status = "END";
-  } else if (allCompleteOrEnd && children.some((child) => child.status === "COMPLETE")) {
-    task.status = "COMPLETE";
-  } else if (allSubmittedOrEnd) {
-    task.status = "SUBMITTED";
-  } else if (task.status !== "PUBLISH") {
-    task.status = "PUBLISH";
+function readTasks(): Task[] {
+  const stored = JSON.parse(localStorage.getItem(STORAGE_KEYS.TASKS) || "null");
+  return Array.isArray(stored) ? stored : INITIAL_TASKS.map((task) => ({ ...task }));
+}
+
+function writeTasks(tasks: Task[]) {
+  localStorage.setItem(STORAGE_KEYS.TASKS, JSON.stringify(tasks));
+}
+
+function childDepartmentName(task: Task): string {
+  return task.departmentName || DEPARTMENTS[task.departmentId] || "";
+}
+
+function isPublicityTask(task: Task): boolean {
+  if (task.templateId === "TPL_DED") return true;
+  const templates = JSON.parse(localStorage.getItem(STORAGE_KEYS.TEMPLATES) || "null") as ReviewTemplate[] | null;
+  const template = Array.isArray(templates) ? templates.find((item) => item.id === task.templateId) : undefined;
+  return template?.templateType === "医保明细下发";
+}
+
+function resolveParentId(taskId: string, tasks = readTasks()): string {
+  const task = tasks.find((item) => item.id === taskId);
+  return task?.parentId || taskId;
+}
+
+function readDetails(parentId: string): DetailLike[] {
+  const stored = JSON.parse(localStorage.getItem(STORAGE_KEYS.taskDetails(parentId)) || "null");
+  if (Array.isArray(stored)) return stored;
+  const seeded = ALL_MOCK_DETAILS[`task_records_${parentId}`];
+  return Array.isArray(seeded) ? seeded.map((record) => ({ ...record })) : [];
+}
+
+function writeDetails(parentId: string, records: DetailLike[]) {
+  localStorage.setItem(STORAGE_KEYS.taskDetails(parentId), JSON.stringify(records));
+}
+
+function ensureChild(tasks: Task[], parent: Task, department: string): Task {
+  const existing = tasks.find((task) => task.parentId === parent.id && childDepartmentName(task) === department);
+  if (existing) return existing;
+  const departmentId = DEPT_ID_BY_NAME[department] ?? 1;
+  const child: Task = {
+    id: `${parent.id}_${departmentId}_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+    name: `${parent.name} - ${department}`,
+    year: parent.year,
+    departmentId,
+    departmentName: DEPT_ID_BY_NAME[department] ? undefined : department,
+    templateId: parent.templateId,
+    templateName: parent.templateName,
+    status: "FILLING",
+    creator: parent.creator,
+    createTime: parent.createTime,
+    updateTime: new Date().toLocaleString(),
+    dueDate: parent.dueDate,
+    parentId: parent.id,
+    belongingMonth: parent.belongingMonth,
+    readConfirmed: false,
+  };
+  tasks.push(child);
+  return child;
+}
+
+function refreshTaskAggregate(taskId: string) {
+  const tasks = readTasks();
+  const parentId = resolveParentId(taskId, tasks);
+  const parent = tasks.find((task) => task.id === parentId);
+  if (!parent || parent.parentId) return;
+  const stamp = new Date().toLocaleString();
+  if (parent.status === "END") {
+    tasks.forEach((task) => {
+      if (task.parentId === parent.id) {
+        task.status = "END";
+        task.updateTime = stamp;
+      }
+    });
+    writeTasks(tasks);
+    notifyTasksUpdated();
+    return;
   }
+  if (parent.status === "CREATE") {
+    notifyTasksUpdated();
+    return;
+  }
+  const details = readDetails(parent.id);
+  const names = effectiveDepartmentNames(details);
+  const nextTasks = tasks.filter((task) => task.parentId !== parent.id || names.includes(childDepartmentName(task)));
+  names.forEach((name) => ensureChild(nextTasks, parent, name));
+  const currentParent = nextTasks.find((task) => task.id === parent.id);
+  if (!currentParent) return;
+  if (isPublicityTask(currentParent)) {
+    const flags = names.map((name) => !!nextTasks.find((task) => task.parentId === currentParent.id && childDepartmentName(task) === name)?.readConfirmed);
+    if (shouldAutoEndPublicity(flags)) {
+      currentParent.status = "END";
+      currentParent.updateTime = stamp;
+      nextTasks.forEach((task) => {
+        if (task.parentId === currentParent.id) {
+          task.status = "END";
+          task.readConfirmed = true;
+          task.updateTime = stamp;
+        }
+      });
+    } else {
+      currentParent.status = "PUBLISH";
+      currentParent.updateTime = stamp;
+      names.forEach((name) => {
+        const child = nextTasks.find((task) => task.parentId === currentParent.id && childDepartmentName(task) === name);
+        if (!child) return;
+        child.status = child.readConfirmed ? "COMPLETE" : "FILLING";
+        child.updateTime = stamp;
+      });
+    }
+  } else {
+    const subtaskStatuses = names.map((name) => {
+      const deptDetails = details.filter((record) => String(record.data?.DISPATCH_DEPT ?? "").trim() === name);
+      const status = deriveSubtaskStatus(deptDetails, false) ?? "FILLING";
+      const child = nextTasks.find((task) => task.parentId === currentParent.id && childDepartmentName(task) === name);
+      if (child) {
+        child.status = status;
+        child.updateTime = stamp;
+      }
+      return status;
+    });
+    currentParent.status = deriveMainTaskStatus({ status: currentParent.status, issued: true }, subtaskStatuses);
+    currentParent.updateTime = stamp;
+  }
+  writeTasks(nextTasks);
+  notifyTasksUpdated();
+}
+
+function replaceDetailsById(all: DetailLike[], updated: DetailLike[]): DetailLike[] {
+  const byId = new Map(updated.map((record) => [record.id, record]));
+  return all.map((record) => byId.get(record.id) ?? record);
+}
+
+function actorBlocked(role?: Role): string | null {
+  if (role === "INSURANCE_ADMIN") return "医保管理员不能代提交或代撤回";
+  return null;
 }
 
 let activeIntervals: Record<string, NodeJS.Timeout> = {};
@@ -446,21 +592,23 @@ export const mockApi = {
       }
     }
     const realTaskId = isSubtask ? parentId : taskId;
+    const parentTask = tasks?.find((item: Task) => item.id === realTaskId);
+    if (parentTask?.status === "END" || parentTask?.status === "CREATE") return;
     const key = STORAGE_KEYS.taskDetails(realTaskId);
     let data = JSON.parse(localStorage.getItem(key) || "null");
+    const aiEligible = (record: DetailLike) => {
+      if (record.manuallyEdited || record.isRemoved || record.doNotIssue) return false;
+      const status = Number(record.fillStatus);
+      return status === 0 || status === 1 || status === 51 || status === 52;
+    };
     if (data) {
       if (restart) {
-        // First, set everything to AI_FILLING except those already AI_FILLED if restart is false but here we set all if restart
-        data = data.map((d: any) => ({
-          ...d,
-          fillStatus: 51
-        }));
+        data = data.map((record: DetailLike) => aiEligible(record) ? { ...record, fillStatus: 51, auditStatus: 51 } : record);
       } else {
-         // It's a continue
-         data = data.map((d: any) => ({
-          ...d,
-          fillStatus: d.fillStatus === 5 ? 5 : 51
-        }));
+         data = data.map((record: DetailLike) => {
+          if (record.fillStatus === 1) return record;
+          return aiEligible(record) ? { ...record, fillStatus: 51, auditStatus: 51 } : record;
+        });
       }
       localStorage.setItem(key, JSON.stringify(data));
       window.dispatchEvent(new Event("task_updated"));
@@ -507,24 +655,16 @@ export const mockApi = {
                     ? "经医保规则库核对，该项目使用超出限定计费频次与单日推荐用量，病历中未查见抢救或特殊指征，违规事实清楚，建议接受核减。" 
                     : "建议调取患者住院病程记录与生化检验单进行核验");
     
+            const aiData = {
+              IS_APPEAL: appealVal,
+              APPEAL_REASON: appealReason,
+              APPEAL_ATTACHMENT: appealAttachment,
+              APPEAL_REMARK: appealRemark,
+            };
             currentData[i] = {
-              ...d,
-              fillStatus: 5,
-              isAiFilled: true,
-              data: {
-                ...d.data,
-                IS_APPEAL: appealVal,
-                APPEAL_REASON: appealReason,
-                APPEAL_ATTACHMENT: appealAttachment,
-                APPEAL_REMARK: appealRemark
-              },
-              aiResult: {
-                IS_APPEAL: appealVal,
-                APPEAL_REASON: appealReason,
-                APPEAL_ATTACHMENT: appealAttachment,
-                APPEAL_REMARK: appealRemark
-              },
-              evidence: appealAttachment ? [appealAttachment] : []
+              ...applyAiResult(d, aiData, false),
+              aiResult: aiData,
+              evidence: appealAttachment ? [appealAttachment] : [],
             };
             modified = true;
             found = true;
@@ -536,7 +676,7 @@ export const mockApi = {
         
         if (modified) {
           localStorage.setItem(key, JSON.stringify(currentData));
-          window.dispatchEvent(new Event("task_updated"));
+          refreshTaskAggregate(realTaskId);
         }
         
         if (!found || index >= currentData.length) {
@@ -620,10 +760,6 @@ export const mockApi = {
       tasks = tasks.filter((t: Task) => t.id !== "T_MANUAL_DEFAULT_01");
     }
 
-    tasks.forEach((task: Task) => {
-      applyDerivedParentStatus(task, tasks);
-    });
-
     let filtered = [...tasks].sort((a, b) => new Date(b.createTime).getTime() - new Date(a.createTime).getTime());
     if (filters.name) {
       filtered = filtered.filter((t:any) => t.name.includes(filters.name));
@@ -651,7 +787,6 @@ export const mockApi = {
     const task = tasks.find((t: Task) => t.id === id);
     if (!task) return null;
     
-    applyDerivedParentStatus(task, tasks);
     return task;
   },
 
@@ -761,40 +896,25 @@ export const mockApi = {
     localStorage.setItem(STORAGE_KEYS.TEMPLATES, JSON.stringify(templates));
   },
 
-  updateTaskStatus: (taskId: string, status: keyof typeof TASK_STATUS) => {
-    let tasks = JSON.parse(localStorage.getItem(STORAGE_KEYS.TASKS) || "null");
-    if (!tasks) return;
-    const index = tasks.findIndex((t: Task) => t.id === taskId);
-    if (index > -1) {
-      tasks[index].status = status;
-      tasks[index].updateTime = new Date().toLocaleString();
-      
-      // Propagate BACK and CANCELLATION to children
-      if (status === "BACK" || status === "CANCELLATION") {
-        tasks.forEach((t: Task) => {
-           if (t.parentId === taskId) {
-               t.status = status;
-               t.updateTime = tasks[index].updateTime;
-           }
-        });
-      }
-
-      localStorage.setItem(STORAGE_KEYS.TASKS, JSON.stringify(tasks));
-      
-      // For deductions, update parent if all children are END
-      if (tasks[index].parentId && status === "END") {
-          const parentId = tasks[index].parentId;
-          const siblings = tasks.filter((t:Task) => t.parentId === parentId);
-          if (siblings.every((t:Task) => t.status === "END")) {
-              const parentIdx = tasks.findIndex((t:Task) => t.id === parentId);
-              if (parentIdx > -1) {
-                  tasks[parentIdx].status = "END";
-                  tasks[parentIdx].updateTime = new Date().toLocaleString();
-                  localStorage.setItem(STORAGE_KEYS.TASKS, JSON.stringify(tasks));
-              }
-          }
-      }
+  updateTaskStatus: (taskId: string, status: TaskWorkflowStatus) => {
+    const tasks = readTasks();
+    const index = tasks.findIndex((task) => task.id === taskId);
+    if (index < 0) return;
+    const stamp = new Date().toLocaleString();
+    tasks[index].status = status;
+    tasks[index].updateTime = stamp;
+    if (status === "END") {
+      const parentId = tasks[index].parentId || taskId;
+      tasks.forEach((task) => {
+        if (task.id === parentId || task.parentId === parentId) {
+          task.status = "END";
+          task.updateTime = stamp;
+        }
+      });
     }
+    writeTasks(tasks);
+    if (status !== "END") refreshTaskAggregate(tasks[index].parentId || taskId);
+    else notifyTasksUpdated();
   },
 
   getTaskDetailRecords: (taskId: string, includeDoNotIssue: boolean = true) => {
@@ -872,85 +992,254 @@ export const mockApi = {
     }
 
     if (isSubtask && currentDeptName) {
-      return data.filter((d: any) => d.data.DISPATCH_DEPT === currentDeptName || d.data.DISPATCH_DEPT === currentDeptName?.replace("专管员", ""));
+      return data.filter((d: any) => d.data.DISPATCH_DEPT === currentDeptName);
     }
     return data;
   },
 
   dispatchTask: (taskId: string) => {
-      // Just mock returning true for deduction tasks if they are dispatched
-      let tasks = JSON.parse(localStorage.getItem(STORAGE_KEYS.TASKS) || "null");
-      if (!tasks) return false;
-      const index = tasks.findIndex((t: Task) => t.id === taskId);
+      const tasks = readTasks();
+      const index = tasks.findIndex((task) => task.id === taskId);
       if (index > -1 && tasks[index].status === "CREATE") {
           tasks[index].status = "PUBLISH";
-          localStorage.setItem(STORAGE_KEYS.TASKS, JSON.stringify(tasks));
+          tasks[index].updateTime = new Date().toLocaleString();
+          writeTasks(tasks);
+          refreshTaskAggregate(taskId);
           return true;
       }
       return false;
   },
 
+  reissueTask: (taskId: string) => {
+    const tasks = readTasks();
+    const parentId = resolveParentId(taskId, tasks);
+    const parent = tasks.find((task) => task.id === parentId);
+    if (!parent) return { ok: false, reason: "未找到任务" };
+    if (parent.status === "CREATE") return { ok: false, reason: "任务尚未下发" };
+    if (parent.status === "END") return { ok: false, reason: "任务已结束，不能重新下发" };
+    const rules = JSON.parse(localStorage.getItem("regular_mapping_rules_v5") || "[]") as Array<{ sourceName?: string; targetName?: string }>;
+    const details = readDetails(parentId);
+    const next = details.map((record) => {
+      if (!canOverwriteByImport(record, false)) return record;
+      const source = String(record.data?.ORDER_DEPT || record.data?.DISPATCH_DEPT || "").trim();
+      const matched = rules.find((rule) => rule.sourceName && rule.targetName && rule.sourceName === source);
+      if (!matched?.targetName || matched.targetName === record.data?.DISPATCH_DEPT) return record;
+      return {
+        ...record,
+        data: { ...(record.data ?? {}), DISPATCH_DEPT: matched.targetName },
+      };
+    });
+    writeDetails(parentId, next);
+    refreshTaskAggregate(parentId);
+    return { ok: true };
+  },
+
   saveTaskDetailRecord: (taskId: string, record: any) => {
-    let tasks = JSON.parse(localStorage.getItem(STORAGE_KEYS.TASKS) || "null");
-    let isSubtask = false;
-    let parentId = null;
-    if (tasks) {
-      const t = tasks.find((t: Task) => t.id === taskId);
-      if (t && t.parentId) {
-        isSubtask = true;
-        parentId = t.parentId;
+    const tasks = readTasks();
+    const parentId = resolveParentId(taskId, tasks);
+    const parent = tasks.find((task) => task.id === parentId);
+    const data = readDetails(parentId);
+    const idx = data.findIndex((item) => item.id === record.id);
+    if (idx < 0) return { ok: false, reason: "未找到明细" };
+    if (parent?.status === "END") return { ok: false, reason: "任务已结束，不能修改明细" };
+    if (isTerminalDetailStatus(data[idx].fillStatus) && JSON.stringify(data[idx].data) !== JSON.stringify(record.data)) {
+      return { ok: false, reason: "审核通过或审核变更的明细已锁定，不能修改" };
+    }
+    data[idx] = record;
+    writeDetails(parentId, data);
+    refreshTaskAggregate(parentId);
+    return { ok: true };
+  },
+
+  saveDetailDraft: (taskId: string, recordId: string, patch: DetailLike["data"], role?: Role) => {
+    const blocked = actorBlocked(role);
+    if (blocked) return { ok: false, reason: blocked };
+    const tasks = readTasks();
+    const parentId = resolveParentId(taskId, tasks);
+    const parent = tasks.find((task) => task.id === parentId);
+    const data = readDetails(parentId);
+    const current = data.find((item) => item.id === recordId);
+    if (!current) return { ok: false, reason: "未找到明细" };
+    const result = saveDraft(current, patch, parent?.status === "END");
+    if (!result.ok || !result.record) return { ok: false, reason: result.reason || "保存失败" };
+    writeDetails(parentId, replaceDetailsById(data, [result.record]));
+    refreshTaskAggregate(parentId);
+    return { ok: true, record: result.record };
+  },
+
+  submitDepartmentRecords: (taskId: string, departmentNames: string[] | null, role?: Role) => {
+    const blocked = actorBlocked(role);
+    if (blocked) return { ok: false, reason: blocked };
+    const tasks = readTasks();
+    const parentId = resolveParentId(taskId, tasks);
+    const parent = tasks.find((task) => task.id === parentId);
+    if (!parent) return { ok: false, reason: "未找到任务" };
+    if (parent.status === "END") return { ok: false, reason: "任务已结束，不能提交" };
+    if (parent.status === "CREATE") return { ok: false, reason: "任务尚未下发，不能提交" };
+    let details = readDetails(parentId);
+    let departments = effectiveDepartmentNames(details);
+    if (departmentNames) departments = departments.filter((name) => departmentNames.includes(name));
+    if (departments.length === 0) return { ok: false, reason: "当前没有可提交的分管科室明细" };
+    const failures: string[] = [];
+    departments.forEach((name) => {
+      const subset = details.filter((record) => String(record.data?.DISPATCH_DEPT ?? "").trim() === name);
+      const result = submitDepartment(subset);
+      if (!result.ok || !result.records) {
+        failures.push(`${name}：${result.reason || "提交失败"}`);
+        return;
       }
+      details = replaceDetailsById(details, result.records);
+    });
+    if (failures.length < departments.length) {
+      writeDetails(parentId, details);
+      refreshTaskAggregate(parentId);
     }
-    const realTaskId = isSubtask ? parentId : taskId;
-    const key = STORAGE_KEYS.taskDetails(realTaskId);
-    let data = JSON.parse(localStorage.getItem(key) || "null");
-    if (!data) return;
-    const idx = data.findIndex((d: any) => d.id === record.id);
-    if (idx > -1) {
-      data[idx] = record;
-      localStorage.setItem(key, JSON.stringify(data));
+    if (failures.length > 0) return { ok: false, reason: failures.join("；") };
+    return { ok: true };
+  },
+
+  withdrawDepartmentRecords: (taskId: string, departmentNames: string[] | null, role?: Role) => {
+    const blocked = actorBlocked(role);
+    if (blocked) return { ok: false, reason: blocked };
+    const tasks = readTasks();
+    const parentId = resolveParentId(taskId, tasks);
+    const parent = tasks.find((task) => task.id === parentId);
+    if (!parent) return { ok: false, reason: "未找到任务" };
+    if (parent.status === "END") return { ok: false, reason: "任务已结束，不能撤回" };
+    let details = readDetails(parentId);
+    let departments = effectiveDepartmentNames(details);
+    if (departmentNames) departments = departments.filter((name) => departmentNames.includes(name));
+    if (departments.length === 0) return { ok: false, reason: "当前没有可撤回的分管科室明细" };
+    const failures: string[] = [];
+    let changed = false;
+    departments.forEach((name) => {
+      const subset = details.filter((record) => String(record.data?.DISPATCH_DEPT ?? "").trim() === name);
+      const result = withdrawDepartment(subset);
+      if (!result.ok || !result.records) {
+        failures.push(`${name}：${result.reason || "撤回失败"}`);
+        return;
+      }
+      details = replaceDetailsById(details, result.records);
+      changed = true;
+    });
+    if (changed) {
+      writeDetails(parentId, details);
+      refreshTaskAggregate(parentId);
     }
+    if (failures.length > 0) return { ok: false, reason: failures.join("；") };
+    return { ok: true };
+  },
+
+  auditDetailRecord: (
+    taskId: string,
+    recordId: string,
+    nextData: DetailLike["data"],
+    decision: "approve" | "reject",
+    openedSnapshot?: BusinessSnapshot | null,
+    reviewOpinion?: string,
+  ) => {
+    const tasks = readTasks();
+    const parentId = resolveParentId(taskId, tasks);
+    const parent = tasks.find((task) => task.id === parentId);
+    if (!parent) return { ok: false, reason: "未找到任务" };
+    const details = readDetails(parentId);
+    const current = details.find((item) => item.id === recordId);
+    if (!current || !isEffectiveDetail(current)) return { ok: false, reason: "未找到可审核的有效明细" };
+    const result = auditDetail({
+      record: current,
+      nextData,
+      decision,
+      parentEnded: parent.status === "END",
+      parentIssued: parent.status !== "CREATE",
+      openedSnapshot,
+    });
+    if (!result.ok || !result.record) return { ok: false, reason: result.reason || "审核失败" };
+    const saved = {
+      ...result.record,
+      reviewOpinion: reviewOpinion ?? result.record.reviewOpinion,
+      evidence: String(result.record.data?.APPEAL_ATTACHMENT ?? "").split(", ").filter(Boolean),
+    };
+    writeDetails(parentId, replaceDetailsById(details, [saved]));
+    refreshTaskAggregate(parentId);
+    return { ok: true, record: saved };
+  },
+
+  switchTaskDetailDepartments: (taskId: string, updates: Array<{ id: string; department: string }>) => {
+    const tasks = readTasks();
+    const parentId = resolveParentId(taskId, tasks);
+    const parent = tasks.find((task) => task.id === parentId);
+    if (!parent) return { ok: false, reason: "未找到任务" };
+    const details = readDetails(parentId);
+    const selected = new Set(updates.map((item) => item.id));
+    if (details.some((record) => selected.has(String(record.id)) && isTerminalDetailStatus(record.fillStatus))) {
+      return { ok: false, reason: "勾选记录含审核通过或审核变更明细，不能切换科室" };
+    }
+    const next: DetailLike[] = [];
+    for (const record of details) {
+      const update = updates.find((item) => item.id === record.id);
+      if (!update) {
+        next.push(record);
+        continue;
+      }
+      const result = switchDetailDepartment(record, update.department, parent.status === "END");
+      if (!result.ok || !result.record) return { ok: false, reason: result.reason || "切换科室失败" };
+      next.push(result.record);
+    }
+    writeDetails(parentId, next);
+    refreshTaskAggregate(parentId);
+    return { ok: true };
+  },
+
+  confirmDepartmentRead: (taskId: string, departmentNames: string[] | null, role?: Role) => {
+    const blocked = actorBlocked(role);
+    if (blocked) return { ok: false, reason: blocked };
+    const tasks = readTasks();
+    const parentId = resolveParentId(taskId, tasks);
+    const parent = tasks.find((task) => task.id === parentId);
+    if (!parent) return { ok: false, reason: "未找到任务" };
+    if (!isPublicityTask(parent)) return { ok: false, reason: "仅医保明细下发任务需要已读确认" };
+    if (parent.status === "END") return { ok: false, reason: "任务已结束" };
+    if (parent.status === "CREATE") return { ok: false, reason: "任务尚未下发" };
+    const details = readDetails(parentId);
+    let departments = effectiveDepartmentNames(details);
+    if (departmentNames) departments = departments.filter((name) => departmentNames.includes(name));
+    if (departments.length === 0) return { ok: false, reason: "当前没有可确认的分管科室" };
+    departments.forEach((name) => {
+      const child = ensureChild(tasks, parent, name);
+      child.readConfirmed = true;
+    });
+    writeTasks(tasks);
+    refreshTaskAggregate(parentId);
+    const refreshed = readTasks().find((task) => task.id === parentId);
+    return { ok: true, ended: refreshed?.status === "END" };
   },
   toggleDoNotIssue: (taskId: string, ids: string[], doNotIssue: boolean) => {
-    let tasks = JSON.parse(localStorage.getItem(STORAGE_KEYS.TASKS) || "null");
-    let isSubtask = false;
-    let parentId = null;
-    if (tasks) {
-      const t = tasks.find((t: Task) => t.id === taskId);
-      if (t && t.parentId) {
-        isSubtask = true;
-        parentId = t.parentId;
-      }
+    const tasks = readTasks();
+    const parentId = resolveParentId(taskId, tasks);
+    const parent = tasks.find((task) => task.id === parentId);
+    if (!parent) return { ok: false, reason: "未找到任务" };
+    if (parent.status === "END") return { ok: false, reason: "任务已结束，不能修改下发标记" };
+    const data = readDetails(parentId);
+    if (data.some((record) => ids.includes(String(record.id)) && isTerminalDetailStatus(record.fillStatus))) {
+      return { ok: false, reason: "审核通过或审核变更的明细不能标记不下发或恢复下发" };
     }
-    const realTaskId = isSubtask ? parentId : taskId;
-    const key = STORAGE_KEYS.taskDetails(realTaskId);
-    let data = JSON.parse(localStorage.getItem(key) || "null");
-    if (!data) return;
-    data = data.map((d: any) => {
-      if (ids.includes(d.id)) {
-        return { ...d, doNotIssue };
-      }
-      return d;
-    });
-    localStorage.setItem(key, JSON.stringify(data));
-    window.dispatchEvent(new Event("task_updated"));
+    writeDetails(parentId, data.map((record) => ids.includes(String(record.id)) ? { ...record, doNotIssue } : record));
+    refreshTaskAggregate(parentId);
+    return { ok: true };
   },
   deleteTaskDetailRecords: (taskId: string, ids: string[]) => {
-    const tasks = JSON.parse(localStorage.getItem(STORAGE_KEYS.TASKS) || "null") as Task[] | null;
-    let realTaskId = taskId;
-    if (tasks) {
-      const task = tasks.find((item) => item.id === taskId);
-      if (task?.parentId) realTaskId = task.parentId;
+    const tasks = readTasks();
+    const parentId = resolveParentId(taskId, tasks);
+    const parent = tasks.find((task) => task.id === parentId);
+    if (parent?.status === "END") return { ok: false, reason: "任务已结束，不能删除明细" };
+    const data = readDetails(parentId);
+    if (data.some((record) => ids.includes(String(record.id)) && isTerminalDetailStatus(record.fillStatus))) {
+      return { ok: false, reason: "含审核通过或审核变更的明细，不能删除" };
     }
-    const key = STORAGE_KEYS.taskDetails(realTaskId);
-    let data = JSON.parse(localStorage.getItem(key) || "null");
-    if (!data && ALL_MOCK_DETAILS[`task_records_${realTaskId}`]) {
-      data = ALL_MOCK_DETAILS[`task_records_${realTaskId}`];
-    }
-    if (!Array.isArray(data)) return;
     const removing = new Set(ids);
-    localStorage.setItem(key, JSON.stringify(data.filter((record: { id: string }) => !removing.has(record.id))));
-    window.dispatchEvent(new Event("task_updated"));
+    writeDetails(parentId, data.filter((record) => !removing.has(String(record.id))));
+    refreshTaskAggregate(parentId);
+    return { ok: true };
   },
 
   deleteTask: (taskId: string) => {
@@ -1031,42 +1320,8 @@ export const mockApi = {
   },
 
   syncTaskStatus: (taskId: string, deptId?: string | null) => {
-    const tasks = JSON.parse(localStorage.getItem(STORAGE_KEYS.TASKS) || "null") as Task[] | null;
-    if (!tasks) return;
-    const deptRef = deptId && deptId !== "all" ? parseInt(deptId, 10) : null;
-    const deptName = deptRef ? DEPARTMENTS[deptRef as keyof typeof DEPARTMENTS] : null;
-    const subtask = deptRef ? tasks.find((task) => task.parentId === taskId && task.departmentId === deptRef) : null;
-    const allDetails = mockApi.getTaskDetailRecords(taskId, false);
-    const stamp = new Date().toLocaleString();
-
-    if (subtask && deptName) {
-      const subtaskDetails = allDetails.filter((record: any) => record.data.DISPATCH_DEPT === deptName || record.data.DISPATCH_DEPT === `${deptName}专管员`);
-      const subtaskAllAudited = subtaskDetails.every((record: any) => record.auditStatus === 1 || record.auditStatus === 9);
-      if (subtaskAllAudited && subtaskDetails.length > 0) {
-        const index = tasks.findIndex((task) => task.id === subtask.id);
-        if (index > -1) {
-          tasks[index].status = "COMPLETE";
-          tasks[index].updateTime = stamp;
-        }
-      }
-    }
-
-    const allAudited = allDetails.every((record: any) => record.auditStatus === 1 || record.auditStatus === 9);
-    if (allAudited && allDetails.length > 0) {
-      const parentIndex = tasks.findIndex((task) => task.id === taskId);
-      if (parentIndex > -1) {
-        tasks[parentIndex].status = "COMPLETE";
-        tasks[parentIndex].updateTime = stamp;
-      }
-      tasks.forEach((task, index) => {
-        if (task.parentId === taskId) {
-          tasks[index].status = "COMPLETE";
-          tasks[index].updateTime = stamp;
-        }
-      });
-    }
-
-    localStorage.setItem(STORAGE_KEYS.TASKS, JSON.stringify(tasks));
+    void deptId;
+    refreshTaskAggregate(taskId);
   },
 
   addTask: (taskName: string, templateId: string, businessCategory?: string, belongingMonth?: string, isManual?: boolean, isDeductionOnly?: boolean) => {
@@ -1091,12 +1346,27 @@ export const mockApi = {
     };
     tasks.unshift(newTask);
     localStorage.setItem(STORAGE_KEYS.TASKS, JSON.stringify(tasks));
+    notifyTasksUpdated();
     return newTask;
   },
 
-  updateTaskDetails: (taskId: string, newRecords: any[]) => {
-    const key = STORAGE_KEYS.taskDetails(taskId);
-    localStorage.setItem(key, JSON.stringify(newRecords));
-    window.dispatchEvent(new Event("task_updated"));
+  updateTaskDetails: (taskId: string, newRecords: DetailLike[]) => {
+    const tasks = readTasks();
+    const parentId = resolveParentId(taskId, tasks);
+    const parent = tasks.find((task) => task.id === parentId);
+    if (parent?.status === "END") return { ok: false, reason: "任务已结束，不能导入更新" };
+    const existing = readDetails(parentId);
+    const incoming = new Map(newRecords.map((record) => [String(record.id), record]));
+    const merged = existing.map((record) => {
+      const next = incoming.get(String(record.id));
+      if (!next || isTerminalDetailStatus(record.fillStatus)) return record;
+      return next;
+    });
+    newRecords.forEach((record) => {
+      if (!existing.some((item) => String(item.id) === String(record.id))) merged.push(record);
+    });
+    writeDetails(parentId, merged);
+    refreshTaskAggregate(parentId);
+    return { ok: true };
   }
 };

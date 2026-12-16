@@ -24,7 +24,7 @@ export function Header() {
   }, []);
 
   return (
-    <header className="h-14 shrink-0 bg-gradient-to-r from-blue-700 to-blue-500 text-white flex items-center justify-between px-6 shadow-md z-20 relative">
+    <header className="h-14 shrink-0 bg-gradient-to-r from-blue-700 to-blue-500 text-white flex items-center justify-between px-6 shadow-md z-[80] relative">
       <div className="flex items-center gap-2">
         <div className="w-8 h-8 bg-white/20 rounded flex items-center justify-center backdrop-blur-sm">
           <span className="font-bold text-lg leading-none">医</span>

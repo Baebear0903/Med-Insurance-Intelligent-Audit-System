@@ -1,5 +1,8 @@
 // 医保秘书与外部门户系统预置数据管理 Store
 
+import type { Role } from "./constants";
+import { isSecretaryRole } from "./constants";
+
 export interface PortalUser {
   id: string;
   name: string;
@@ -254,5 +257,33 @@ export const getDistinctSecretaries = (): SecretaryAggregate[] => {
     })),
   }));
 };
+
+const DEMO_SECRETARY_DEPARTMENTS: Partial<Record<Role, string[]>> = {
+  SECRETARY_SURGERY: ["外科"],
+  SECRETARY_INTERNAL: ["内科"],
+};
+
+/** 医保秘书可见的下发科室。管理角色返回 null，表示不限科室。演示身份始终包含外科/内科种子科室。 */
+export function getVisibleDepartmentNames(role: Role): string[] | null {
+  if (!isSecretaryRole(role)) return null;
+  const names = new Set<string>(DEMO_SECRETARY_DEPARTMENTS[role] ?? []);
+  const needle = role === "SECRETARY_SURGERY" ? "外科" : "内科";
+  getMedicalSecretaries().forEach((secretary) => {
+    secretary.departments.forEach((department) => {
+      const portal = PORTAL_DEPARTMENTS.find((item) => item.id === department.id || item.name === department.name);
+      const category = portal?.category ?? "";
+      if (department.name.includes(needle) || category.includes(needle)) {
+        names.add(department.name);
+      }
+    });
+  });
+  return [...names];
+}
+
+export function canSeeDispatchDepartment(role: Role, departmentName: string | undefined): boolean {
+  const allowed = getVisibleDepartmentNames(role);
+  if (!allowed) return true;
+  return allowed.includes((departmentName || "").trim());
+}
 
 export { SECRETARY_CHANGE_EVENT };

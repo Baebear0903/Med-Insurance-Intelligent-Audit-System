@@ -1,5 +1,6 @@
 import JSZip from "jszip";
 import * as XLSX from "xlsx";
+import { applyImportedContent } from "./auditStateMachine";
 
 /**
  * 导出压缩包加上 Excel.xlsx
@@ -252,37 +253,32 @@ export async function parseUploadFile(
         attachmentMatchedCount += matchedEvidence.length;
       }
 
-      updatedList.push({
-        ...foundRecord,
-        fillStatus: "FILLED",
-        auditStatus: 8,
-        evidence: mergedEvidence,
-        submitter: "当前用户",
-        data: {
-          ...foundRecord.data,
-          ...rowObj, // 表格中可能包含在外部修改后的各个字段
-          IS_APPEAL: rowObj.IS_APPEAL === "不申诉" ? "不申诉" : (rowObj.IS_APPEAL === "申诉" ? "申诉" : (rowObj.IS_APPEAL || "申诉")),
-          APPEAL_ATTACHMENT: mergedEvidence.join(", "),
-          APPEAL_REASON: rowObj.APPEAL_REASON || rowObj.APPEAL_COMMENT || foundRecord.data.APPEAL_REASON || "批量导入申诉：数据符合规范要求，请审核。"
-        }
-      });
+      const imported = applyImportedContent(foundRecord, {
+        ...rowObj,
+        IS_APPEAL: rowObj.IS_APPEAL === "不申诉" ? "不申诉" : (rowObj.IS_APPEAL === "申诉" ? "申诉" : (rowObj.IS_APPEAL || "申诉")),
+        APPEAL_ATTACHMENT: mergedEvidence.join(", "),
+        APPEAL_REASON: rowObj.APPEAL_REASON || rowObj.APPEAL_COMMENT || foundRecord.data.APPEAL_REASON || "批量导入申诉：数据符合规范要求，请审核。",
+      }, false);
+      if (imported.ok && imported.record) {
+        updatedList.push({ ...imported.record, evidence: mergedEvidence, submitter: "当前用户" });
+      }
     }
   });
 
   if (updatedList.length === 0) {
     // 演示容错回退：自动关联并重组现有明细，保证演示流程畅通无阻
-    const fallbackList = existingRecords.map((rec, idx) => ({
-      ...rec,
-      fillStatus: 1,
-      auditStatus: 8,
-      evidence: rec.evidence && rec.evidence.length > 0 ? rec.evidence : ["出院小结_核实证明.pdf"],
-      submitter: "当前用户",
-      data: {
-        ...rec.data,
+    const fallbackList = existingRecords.flatMap((rec, idx) => {
+      const imported = applyImportedContent(rec, {
         IS_APPEAL: idx % 2 === 0 ? "申诉" : "不申诉",
-        APPEAL_REASON: "经科室核实，该诊疗项目及耗材使用合规，已附相关诊疗佐证材料。"
-      }
-    }));
+        APPEAL_REASON: "经科室核实，该诊疗项目及耗材使用合规，已附相关诊疗佐证材料。",
+      }, false);
+      if (!imported.ok || !imported.record) return [];
+      return [{
+        ...imported.record,
+        evidence: rec.evidence && rec.evidence.length > 0 ? rec.evidence : ["出院小结_核实证明.pdf"],
+        submitter: "当前用户",
+      }];
+    });
     return {
       success: true,
       message: `已自动匹配并重组 ${fallbackList.length} 条表格明细数据。`,

@@ -27,7 +27,8 @@ import { toast } from "@/src/components/ui/Toast";
 import { Modal } from "@/src/components/ui/Modal";
 import { Drawer } from "@/src/components/ui/Drawer";
 import { mockApi, Task, ReviewTemplate } from "@/src/lib/mockData";
-import { TASK_STATUS, DEPARTMENTS } from "@/src/lib/constants";
+import { DEPARTMENTS, detailStatusLabel, detailStatusTone, isManagementRole, isSecretaryRole, workflowStatusLabel, workflowStatusTone } from "@/src/lib/constants";
+import { getVisibleDepartmentNames } from "@/src/lib/medicalSecretaryStore";
 import { motion, AnimatePresence } from "motion/react";
 import { cn } from "@/src/lib/utils";
 import { downloadZipWithExcel, parseUploadFile } from "@/src/lib/exportUtils";
@@ -58,7 +59,7 @@ export function FillReportDetail() {
   useEffect(() => {
     if (template && template.fields) {
       const items = template.fields
-        .filter(f => f.isShow !== false && (role === "ADMIN" || !f.adminVisible))
+        .filter(f => f.isShow !== false && (isManagementRole(role) || !f.adminVisible))
         .map(f => ({
           key: `data.${f.name}`,
           title: f.displayName || f.comment || f.name,
@@ -120,13 +121,7 @@ export function FillReportDetail() {
 
   const filteredRecords = React.useMemo(() => {
     return records.filter(r => {
-      if (filterStatus === "未填报" && r.fillStatus !== 0) return false;
-      if (filterStatus === "AI填报" && r.fillStatus !== 5) return false;
-      if (filterStatus === "已填报" && r.fillStatus !== 1) return false;
-      if (filterStatus === "待审核" && r.fillStatus !== 8) return false;
-      if (filterStatus === "审核通过" && r.fillStatus !== 2) return false;
-      if (filterStatus === "审核变更" && r.fillStatus !== 6) return false;
-      if (filterStatus === "已驳回" && r.fillStatus !== 3) return false;
+      if (filterStatus && filterStatus !== "全部" && detailStatusLabel(Number(r.fillStatus)) !== filterStatus) return false;
 
       return Object.entries(appliedSearch).every(([key, val]) => {
         if (!val) return true;
@@ -151,19 +146,7 @@ export function FillReportDetail() {
       
       if (foundTask) {
         setTask(foundTask);
-        let effectiveStatus = foundTask.status;
-        
-        if (role === "DEP_SURGERY" || role === "DEP_INTERNAL") {
-          const deptId = role === "DEP_SURGERY" ? 3 : 4;
-          const allTasks = mockApi.getTasks(1, 1000).data;
-          const subtask = allTasks.find(t => t.parentId === taskId && t.departmentId === deptId);
-          if (subtask) {
-            effectiveStatus = subtask.status;
-          }
-        }
-        
-        // Mode: PUBLISH and WITHDRAWN are editable
-        setIsReadOnly(!(effectiveStatus === "PUBLISH" || effectiveStatus === "WITHDRAWN"));
+        setIsReadOnly(foundTask.status === "END" || role === "INSURANCE_ADMIN");
         
         const templates = mockApi.getTemplates();
         const foundTemplate = templates.find(tpl => tpl.id === foundTask.templateId);
@@ -180,10 +163,9 @@ export function FillReportDetail() {
         let detailRecords = mockApi.getTaskDetailRecords(taskId, false);
         
         // Security rule: specific departments can only see their own data
-        if (role === "DEP_SURGERY") {
-          detailRecords = detailRecords.filter((d: any) => d.data.DISPATCH_DEPT === "外科");
-        } else if (role === "DEP_INTERNAL") {
-          detailRecords = detailRecords.filter((d: any) => d.data.DISPATCH_DEPT === "内科");
+        if (isSecretaryRole(role)) {
+          const visible = getVisibleDepartmentNames(role) ?? [];
+          detailRecords = detailRecords.filter((detail: any) => visible.includes(detail.data?.DISPATCH_DEPT));
         }
 
         setRecords(detailRecords);
@@ -207,11 +189,18 @@ export function FillReportDetail() {
 
   const handleSubmitTask = () => {
     if (!taskId) return;
-    mockApi.updateTaskStatus(taskId, "SUBMITTED");
-    toast("提交成功", "success");
+    const departmentNames = isSecretaryRole(role) ? getVisibleDepartmentNames(role) : null;
+    const result = mockApi.submitDepartmentRecords(taskId, departmentNames, role);
+    toast(result.ok ? "提交成功" : (result.reason || "提交失败"), result.ok ? "success" : "error");
     fetchData();
-    // Trigger task_updated event to sync database and sidebar
-    window.dispatchEvent(new Event("task_updated"));
+  };
+
+  const handleWithdrawTask = () => {
+    if (!taskId) return;
+    const departmentNames = isSecretaryRole(role) ? getVisibleDepartmentNames(role) : null;
+    const result = mockApi.withdrawDepartmentRecords(taskId, departmentNames, role);
+    toast(result.ok ? "撤回成功" : (result.reason || "撤回失败"), result.ok ? "success" : "error");
+    fetchData();
   };
 
   const handleRowFill = (record: any, viewOnly: boolean = false) => {
@@ -263,25 +252,8 @@ export function FillReportDetail() {
 
     // 拼装行
     const rows = targetRecords.map((r: any, idx: number) => {
-      const getStatusLabel = (s: number) => {
-        if (s === 0) return "未填报";
-        if (s === 1) return "已填报";
-        if (s === 5) return "AI填报";
-        if (s === 8) return "待审核";
-        if (s === 2) return "审核通过";
-        if (s === 6) return "审核变更";
-        if (s === 3) return "已驳回";
-        return s || "未开始";
-      };
-      
-      const getAuditStatusLabel = (ast: number) => {
-        if (ast === 1) return "审核通过";
-        if (ast === 9) return "审核变更";
-        if (ast === 2) return "已驳回";
-        if (ast === 8) return "待审核";
-        if (ast === 7) return "填报中";
-        return "-";
-      };
+      const getStatusLabel = (s: number) => detailStatusLabel(s);
+      const getAuditStatusLabel = (ast: number) => detailStatusLabel(ast);
 
       const baseCols = [
         String(idx + 1),
@@ -347,19 +319,12 @@ export function FillReportDetail() {
       });
     } else {
       // 默认演示表格数据写入：将该任务所有明细记录设为已填报，并预置合规申诉与佐证材料
-      records.forEach((r, idx) => {
-        mockApi.saveTaskDetailRecord(taskId, {
-          ...r,
-          fillStatus: 1,
-          auditStatus: 8,
-          evidence: r.evidence && r.evidence.length > 0 ? r.evidence : ["出院小结_核实证明.pdf"],
-          submitter: "当前用户",
-          data: {
-            ...r.data,
-            IS_APPEAL: idx % 2 === 0 ? "申诉" : "不申诉",
-            APPEAL_REASON: "经科室核实，该诊疗项目及耗材使用合规，已附相关诊疗佐证材料。"
-          }
-        });
+      records.forEach((record, idx) => {
+        if (record.fillStatus === 3 || record.fillStatus === 4 || record.fillStatus === 6) return;
+        mockApi.saveDetailDraft(taskId, record.id, {
+          IS_APPEAL: idx % 2 === 0 ? "申诉" : "不申诉",
+          APPEAL_REASON: "经科室核实，该诊疗项目及耗材使用合规，已附相关诊疗佐证材料。",
+        }, role);
       });
     }
     setParsedResults([]);
@@ -411,32 +376,21 @@ export function FillReportDetail() {
       return;
     }
 
-    const updateRecordData = (record: any) => ({
-      ...record,
-      data: {
-        ...record.data,
-        IS_APPEAL: fillForm.confirm === "APPEAL" ? "申诉" : (fillForm.confirm === "NO_APPEAL" ? "不申诉" : ""),
-        APPEAL_REASON: fillForm.opinion,
-        APPEAL_ATTACHMENT: fillForm.evidence.join(", "),
-        APPEAL_REMARK: fillForm.remark,
-      },
-      fillStatus: 1,
-      auditStatus: 8,
-      submitter: "当前用户"
+    const patch = {
+      IS_APPEAL: fillForm.confirm === "APPEAL" ? "申诉" : (fillForm.confirm === "NO_APPEAL" ? "不申诉" : ""),
+      APPEAL_REASON: fillForm.opinion,
+      APPEAL_ATTACHMENT: fillForm.evidence.join(", "),
+      APPEAL_REMARK: fillForm.remark,
+    };
+    const targets = fillModal.isBatch ? records.filter((record) => selectedIds.includes(record.id)) : [fillModal.record];
+    const failures: string[] = [];
+    targets.forEach((record) => {
+      if (!record) return;
+      const result = mockApi.saveDetailDraft(taskId!, record.id, patch, role);
+      if (!result.ok && result.reason) failures.push(result.reason);
     });
-
-    if (fillModal.isBatch) {
-      selectedIds.forEach(id => {
-        const record = records.find(r => r.id === id);
-        if (record) {
-          mockApi.saveTaskDetailRecord(taskId!, updateRecordData(record));
-        }
-      });
-      toast(`批量填报完成，共 ${selectedIds.length} 条`, "success");
-    } else {
-      mockApi.saveTaskDetailRecord(taskId!, updateRecordData(fillModal.record));
-      toast("填报保存成功", "success");
-    }
+    if (failures.length > 0) toast(failures[0], "error");
+    else toast(fillModal.isBatch ? `批量填报完成，共 ${targets.length} 条` : "填报保存成功", "success");
 
     setFillModal({ show: false, record: null, isBatch: false });
     setSelectedIds([]);
@@ -451,23 +405,13 @@ export function FillReportDetail() {
       selectedIds.forEach(id => {
         const record = records.find(r => r.id === id);
         if (record) {
-          mockApi.saveTaskDetailRecord(taskId!, {
-            ...record,
-            data: {
-              ...record.data,
-              IS_APPEAL: "不申诉"
-            },
-            hospitalConfirm: "NO_APPEAL",
-            fillStatus: 1,
-            auditStatus: 8,
-            submitter: "当前用户"
-          });
+          mockApi.saveDetailDraft(taskId!, record.id, { IS_APPEAL: "不申诉", APPEAL_REASON: "" }, role);
         }
       });
       toast("操作成功", "success");
     } else if (confirmModal.type === "delete") {
-      mockApi.deleteTaskDetailRecords(taskId!, selectedIds);
-      toast("删除成功", "success");
+      const removed = mockApi.deleteTaskDetailRecords(taskId!, selectedIds);
+      toast(removed.ok ? "删除成功" : (removed.reason || "删除失败"), removed.ok ? "success" : "error");
     } else if (confirmModal.type === "remind") {
       toast("催办通知已发送", "success");
     } else if (confirmModal.type === "upload_success") {
@@ -483,16 +427,9 @@ export function FillReportDetail() {
       }
     } else if (confirmModal.type === "read") {
       if (!taskId) return;
-      records.forEach(r => {
-        mockApi.saveTaskDetailRecord(taskId!, {
-          ...r,
-          fillStatus: 1,
-          auditStatus: 8
-        });
-      });
-      mockApi.updateTaskStatus(taskId, "END");
-      toast("确认已读成功", "success");
-      window.dispatchEvent(new Event("task_updated"));
+      const departmentNames = isSecretaryRole(role) ? getVisibleDepartmentNames(role) : null;
+      const result = mockApi.confirmDepartmentRead(taskId, departmentNames, role);
+      toast(result.ok ? (result.ended ? "全部有效科室已读，任务已结束" : "确认已读成功") : (result.reason || "确认失败"), result.ok ? "success" : "error");
     }
     
     setConfirmModal({ show: false, type: "", title: "", content: "" });
@@ -597,7 +534,7 @@ export function FillReportDetail() {
 
   // Dynamic Columns
   const dynamicCols = template.fields
-    .filter(f => f.isShow !== false && (role === "ADMIN" || !f.adminVisible))
+    .filter(f => f.isShow !== false && (isManagementRole(role) || !f.adminVisible))
     .map(f => ({
       key: `data.${f.name}`,
       title: f.displayName || f.comment,
@@ -612,18 +549,9 @@ export function FillReportDetail() {
       }
     }));
 
-  const getStatusBadge = (status: number) => {
-    switch (status) {
-      case 0: return <Badge status="default">未填报</Badge>;
-      case 5: return <Badge status="info">AI填报</Badge>;
-      case 1: return <Badge status="success">已填报</Badge>;
-      case 8: return <Badge status="warning">待审核</Badge>;
-      case 2: return <Badge status="success">审核通过</Badge>;
-      case 6: return <Badge status="warning">审核变更</Badge>;
-      case 3: return <Badge status="error">已驳回</Badge>;
-      default: return <Badge status="default">未填报</Badge>;
-    }
-  };
+  const getStatusBadge = (status: number) => (
+    <Badge status={detailStatusTone(status)}>{detailStatusLabel(status)}</Badge>
+  );
 
   const fixedCols = isDeductionTask ? [] : [
     {
@@ -640,7 +568,7 @@ export function FillReportDetail() {
       fixed: "right" as const,
       width: "300px",
       render: (r: any) => {
-            const isViewOnlyStatus = [8, 2, 6].includes(Number(r.fillStatus));
+            const isViewOnlyStatus = [3, 4, 6].includes(Number(r.fillStatus));
             const isReadonlyRow = isReadOnly || isViewOnlyStatus;
             
             return (
@@ -728,21 +656,20 @@ export function FillReportDetail() {
             </button>
             <div className="flex items-center gap-3">
               <h1 className="text-lg font-bold text-slate-800">{task.name}</h1>
-              <Badge status={
-                task.status === "COMPLETE" || task.status === "END" ? "success" : 
-                task.status === "PUBLISH" ? "info" : 
-                task.status === "SUBMITTED" ? "warning" : "default"
-              }>
-                {TASK_STATUS[task.status]}
+              <Badge status={workflowStatusTone(task.status)}>
+                {workflowStatusLabel(task.status)}
               </Badge>
             </div>
           </div>
           
           <div className="flex items-center gap-4">
             {!isReadOnly && !isDeductionTask && (
-              <Button onClick={handleSubmitTask} className="bg-blue-600 hover:bg-blue-700 shadow-md">
-                <Send className="w-4 h-4 mr-2" /> 提交审核
-              </Button>
+              <>
+                <Button variant="outline" onClick={handleWithdrawTask}>撤回</Button>
+                <Button onClick={handleSubmitTask} className="bg-blue-600 hover:bg-blue-700 shadow-md">
+                  <Send className="w-4 h-4 mr-2" /> 提交审核
+                </Button>
+              </>
             )}
             {!isReadOnly && isDeductionTask && (
               <Button onClick={() => setConfirmModal({
@@ -827,7 +754,7 @@ export function FillReportDetail() {
                 className="overflow-hidden"
               >
                 <div className="px-4 py-3 border-t border-slate-100 flex flex-wrap items-center gap-4 bg-slate-50/50">
-                  {template.fields.filter(f => f.isQueryable && (role === "ADMIN" || !f.adminVisible)).map(f => {
+                  {template.fields.filter(f => f.isQueryable && (isManagementRole(role) || !f.adminVisible)).map(f => {
                     const isAppeal = 
                       f.name === "IS_APPEAL" || 
                       f.mappedStandardField === "IS_APPEAL" || 
@@ -1119,7 +1046,7 @@ export function FillReportDetail() {
             </div>
 
             {/* AI智能填报依据 - 仅当有AI填报结论时展示，同屏展示参考依据、思维链路、推理结论 */}
-            {!fillModal.isBatch && fillModal.record && (fillModal.record.fillStatus === 5 || fillModal.record.isAiFilled || (fillModal.record.aiResult && Object.keys(fillModal.record.aiResult).length > 0)) && (
+            {!fillModal.isBatch && fillModal.record && (fillModal.record.fillStatus === 1 || fillModal.record.isAiFilled || (fillModal.record.aiResult && Object.keys(fillModal.record.aiResult).length > 0)) && (
               <AiReasoningCard
                 record={fillModal.record}
                 defaultExpanded={true}
@@ -1176,7 +1103,7 @@ export function FillReportDetail() {
         <div className="space-y-4 py-4">
           <div className="bg-blue-50 p-4 rounded-xl text-blue-800 text-xs border border-blue-100 flex gap-3">
             <AlertCircle className="w-4 h-4 shrink-0" />
-            <p>更改实际科室后，数据将流转至目标科室的专管员进行填报。医保办管理员可直接转派至任意科室，科室专管员仅可申请变更至“医保办”。</p>
+            <p>更改实际科室后，数据将流转至目标科室的医保秘书进行填报。终态明细不能切换科室；待审核明细切换后会退回未提交状态。</p>
           </div>
           <div className="space-y-2">
             <label className="text-sm font-bold text-slate-700">选择目标科室</label>

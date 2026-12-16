@@ -7,7 +7,7 @@ import { Select } from "@/src/components/ui/Select";
 import { toast } from "@/src/components/ui/Toast";
 import { mockApi, Task, ReviewTemplate } from "@/src/lib/mockData";
 import { downloadZipWithExcel, exportExcelTemplate } from "@/src/lib/exportUtils";
-import { TASK_STATUS, DEPARTMENTS } from "@/src/lib/constants";
+import { TASK_STATUS, DEPARTMENTS, detailStatusLabel, workflowStatusLabel } from "@/src/lib/constants";
 import { Search, Plus, MoreVertical, Settings, Filter, Download, Trash2, XCircle, FileSpreadsheet } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Modal } from "@/src/components/ui/Modal";
@@ -36,6 +36,7 @@ export function TaskList() {
   const [templates, setTemplates] = useState<ReviewTemplate[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [isMoreOpen, setIsMoreOpen] = useState(false);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
 
   // Modal States
   const [activeTask, setActiveTask] = useState<Task | null>(null);
@@ -106,16 +107,9 @@ export function TaskList() {
     );
   };
 
-  const getStatusBadge = (status: keyof typeof TASK_STATUS) => {
-    switch(status) {
-      case "CREATE": return <div className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-blue-500"></span><span className="text-slate-700">{TASK_STATUS[status]}</span></div>;
-      case "PUBLISH": return <div className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-yellow-500"></span><span className="text-slate-700">{TASK_STATUS[status]}</span></div>;
-      case "SUBMITTED": return <div className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-green-500"></span><span className="text-slate-700">{TASK_STATUS[status]}</span></div>;
-      case "WITHDRAWN": return <div className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-red-500"></span><span className="text-slate-700">{TASK_STATUS[status]}</span></div>;
-      case "COMPLETE": return <div className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-purple-500"></span><span className="text-slate-700">{TASK_STATUS[status]}</span></div>;
-      case "END": return <div className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-slate-400"></span><span className="text-slate-700">{TASK_STATUS[status]}</span></div>;
-      default: return <div className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-slate-300"></span><span className="text-slate-700">{TASK_STATUS[status]}</span></div>;
-    }
+  const getStatusBadge = (status: string) => {
+    const color = status === "CREATE" ? "bg-blue-500" : status === "PUBLISH" ? "bg-yellow-500" : status === "SUBMITTED" ? "bg-green-500" : status === "COMPLETE" ? "bg-purple-500" : status === "END" ? "bg-slate-400" : "bg-slate-300";
+    return <div className="flex items-center gap-1.5"><span className={`w-2 h-2 rounded-full ${color}`}></span><span className="text-slate-700">{workflowStatusLabel(status)}</span></div>;
   };
 
   // Action handlers
@@ -131,29 +125,8 @@ export function TaskList() {
 
     const allRecords = mockApi.getTaskDetailRecords(task.id);
     const rows = allRecords.map((r: any, idx: number) => {
-      const getStatusLabel = (s: number) => {
-        if (s === 0) return "未填报";
-        if (s === 1) return "已提交/已填报";
-        if (s === 5) return "AI填报";
-        if (s === 51) return "填报中";
-        if (s === 52) return "AI暂停";
-        if (s === 2) return "审核通过";
-        if (s === 6) return "审核变更";
-        if (s === 3) return "驳回";
-        if (s === 4) return "撤销";
-        return s || "未开启";
-      };
-      
-      const getAuditStatusLabel = (ast: number) => {
-        if (ast === 1) return "审批通过";
-        if (ast === 9) return "审核变更";
-        if (ast === 2) return "已驳回";
-        if (ast === 0) return "编辑待审核";
-        if (ast === 3) return "编辑待提交";
-        if (ast === 7) return "填报中";
-        if (ast === 8) return "填报待审核";
-        return "-";
-      };
+      const getStatusLabel = (s: number) => detailStatusLabel(s);
+      const getAuditStatusLabel = (ast: number) => detailStatusLabel(ast);
 
       const baseCols = [
         String(idx + 1),
@@ -244,6 +217,11 @@ export function TaskList() {
     };
     const dispatchAction = { label: "下发", onClick: () => { setActiveTask(r); setIsDispatchModalOpen(true); } };
     const downloadDataAction = { label: "下载数据", onClick: () => handleDownloadTask(r) };
+    const reissueAction = { label: "重新下发", onClick: () => {
+      const result = mockApi.reissueTask(r.id);
+      toast(result.ok ? "已按最新映射重新下发，原有填报与审核结果已保留" : (result.reason || "重新下发失败"), result.ok ? "success" : "error");
+      fetchData();
+    } };
 
     const template = templates.find(t => t.id === r.templateId);
     const isDispatchTemplate = template?.templateType === "医保明细下发";
@@ -256,28 +234,25 @@ export function TaskList() {
           actions.push(intelligentFill);
         }
         break;
-      case "PUBLISH": // 填报中
-      case "SUBMITTED": // 已提交
-      case "COMPLETE": // 审核完成
-      case "CANCELLATION": // 已撤回
-      case "BACK": // 已取消
-        actions.push(endTask); 
+      case "PUBLISH":
+      case "SUBMITTED":
+      case "COMPLETE":
+        actions.push(endTask, reissueAction);
         if (!isDispatchTemplate) {
           actions.push(intelligentFill);
         }
         break;
-      case "END": // 已结束
-        actions.push(downloadDataAction); 
+      case "END":
+        actions.push(downloadDataAction);
         if (!isDispatchTemplate) {
           actions.push(resultImport);
         }
         break;
-      case "WITHDRAWN": // 已驳回 弃用
       default:
         break;
     }
 
-    const orderIndex = ["导入", "导入记录", "AI填报", "下发", "结束任务", "结果导入", "下载数据"];
+    const orderIndex = ["导入", "导入记录", "AI填报", "下发", "重新下发", "结束任务", "结果导入", "下载数据"];
     actions.sort((a, b) => {
       const idxA = orderIndex.indexOf(a.label);
       const idxB = orderIndex.indexOf(b.label);
@@ -545,7 +520,7 @@ export function TaskList() {
             </Button>
             
             {/* More Actions Dropdown */}
-            <div className="relative">
+            <div className="relative z-50">
               <button 
                 className={cn(
                   "flex items-center gap-1 px-4 h-9 rounded border transition-all text-sm font-medium",
@@ -561,9 +536,9 @@ export function TaskList() {
               
               {isMoreOpen && selectedIds.length > 0 && (
                 <>
-                  <div className="fixed inset-0 z-10" onClick={() => setIsMoreOpen(false)} />
-                  <div className="absolute right-0 top-10 w-40 bg-white rounded-lg shadow-xl border border-slate-100 py-1 z-20 animate-in zoom-in-95 duration-100 flex flex-col">
-                    <button className="flex items-center px-4 py-2.5 text-sm text-red-600 hover:bg-red-50 text-left transition-colors" onClick={handleDeleteTasks}>
+                  <div className="fixed inset-0 z-40" onClick={() => setIsMoreOpen(false)} />
+                  <div className="absolute right-0 top-10 w-40 bg-white rounded-lg shadow-xl border border-slate-100 py-1 z-50 animate-in zoom-in-95 duration-100 flex flex-col">
+                    <button className="flex items-center px-4 py-2.5 text-sm text-red-600 hover:bg-red-50 text-left transition-colors" onClick={() => { setIsMoreOpen(false); setDeleteConfirmOpen(true); }}>
                       <Trash2 className="w-4 h-4 mr-2" /> 删除任务
                     </button>
                     <button className="flex items-center px-4 py-2.5 text-sm text-slate-700 hover:bg-slate-50 text-left transition-colors" onClick={handleDownloadTemplates}>
@@ -666,6 +641,20 @@ export function TaskList() {
           toast("列表设置已保存", "success");
         }}
       />
+
+      <Modal
+        isOpen={deleteConfirmOpen}
+        onClose={() => setDeleteConfirmOpen(false)}
+        title="删除任务"
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setDeleteConfirmOpen(false)}>取消</Button>
+            <Button variant="danger" onClick={() => { setDeleteConfirmOpen(false); handleDeleteTasks(); }}>确认删除</Button>
+          </>
+        }
+      >
+        <p className="text-sm text-slate-600">确认删除已选的 {selectedIds.length} 个任务吗？删除后将级联清理关联明细，且不可恢复。</p>
+      </Modal>
       
       {/* 新建任务 */}
       <Modal isOpen={isNewTaskModalOpen} onClose={() => setIsNewTaskModalOpen(false)} title="新建任务" width="max-w-xl"

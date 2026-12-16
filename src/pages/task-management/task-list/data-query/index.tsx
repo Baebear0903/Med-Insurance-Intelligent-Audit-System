@@ -29,7 +29,7 @@ import {
   ReviewTemplate,
   TemplateField,
 } from "@/src/lib/mockData";
-import { TASK_STATUS } from "@/src/lib/constants";
+import { detailStatusLabel, isManagementRole, workflowStatusLabel } from "@/src/lib/constants";
 import { downloadZipWithExcel } from "@/src/lib/exportUtils";
 import { ColumnSettingsModal, ColumnItem } from "@/src/components/ColumnSettingsModal";
 import { AiReasoningCard } from "@/src/components/AiReasoningCard";
@@ -133,33 +133,11 @@ export default function DataQuery() {
 
     // 拼装数据行
     const rows = targetRecords.map((r: any, idx: number) => {
-      const getStatusLabel = (s: number) => {
-        if (s === 0) return "未填报";
-        if (s === 1) return "已提交/已填报";
-        if (s === 5) return "AI填报";
-        if (s === 51) return "填报中";
-        if (s === 52) return "AI暂停";
-        if (s === 2) return "审核通过";
-        if (s === 6) return "审核变更";
-        if (s === 3) return "驳回";
-        if (s === 4) return "撤销";
-        return s || "未开始";
-      };
-      
-      const getAuditStatusLabel = (ast: number) => {
-        if (ast === 1) return "审批通过";
-        if (ast === 9) return "审核变更";
-        if (ast === 2) return "已驳回";
-        if (ast === 0) return "编辑待审核";
-        if (ast === 3) return "编辑待提交";
-        if (ast === 7) return "填报中";
-        if (ast === 8) return "填报待审核";
-        return "-";
-      };
+      const getAuditStatusLabel = (ast: number) => detailStatusLabel(ast);
 
       const baseCols = [
         String(idx + 1),
-        getStatusLabel(r.fillStatus),
+        detailStatusLabel(Number(r.fillStatus)),
         getAuditStatusLabel(r.auditStatus)
       ];
 
@@ -204,6 +182,15 @@ export default function DataQuery() {
       toast("请先勾选记录", "warning");
       return;
     }
+    if (task?.status === "END") {
+      toast("任务已结束，不能切换科室", "error");
+      return;
+    }
+    const blocked = data.filter((record) => selectedIds.includes(record.id) && (record.fillStatus === 3 || record.fillStatus === 4));
+    if (blocked.length > 0) {
+      toast(`已选 ${blocked.length} 条为审核通过或审核变更，不能切换科室`, "error");
+      return;
+    }
     setSwitchMode("ORDER_DEPT");
     setSelectedDept("内科");
     setIsSwitchDeptOpen(true);
@@ -226,46 +213,39 @@ export default function DataQuery() {
     return list;
   }, [data]);
 
+  const resolveSwitchTarget = (record: any) => {
+    let targetDept = "";
+    if (switchMode === "ORDER_DEPT") {
+      targetDept = (record.data?.ORDER_DEPT || record.data?.开单科室 || record.data?.ORDER_DEPT_NAME || "").trim();
+      if (!targetDept) {
+        const inState = data.find((item) => item.id === record.id);
+        targetDept = (inState?.ORDER_DEPT || inState?.开单科室 || "").trim();
+      }
+    } else if (switchMode === "EXECUTE_DEPT") {
+      targetDept = (record.data?.EXECUTE_DEPT || record.data?.EXEC_DEPT || record.data?.执行科室 || record.data?.EXEC_DEPT_NAME || "").trim();
+      if (!targetDept) {
+        const inState = data.find((item) => item.id === record.id);
+        targetDept = (inState?.EXECUTE_DEPT || inState?.执行科室 || "").trim();
+      }
+    } else {
+      targetDept = selectedDept.trim();
+    }
+    return targetDept;
+  };
+
   const executeSwitchDept = () => {
     if (!task) return;
     const records = mockApi.getTaskDetailRecords(task.id);
-    let updatedCount = 0;
-    let clearedCount = 0;
-
-    records.forEach((r: any) => {
-      if (selectedIds.includes(r.id)) {
-        let targetDept = "";
-        if (switchMode === "ORDER_DEPT") {
-          targetDept = (r.data.ORDER_DEPT || r.data.开单科室 || r.data.ORDER_DEPT_NAME || "").trim();
-          if (!targetDept) {
-            const inState = data.find((d) => d.id === r.id);
-            targetDept = (inState?.ORDER_DEPT || inState?.开单科室 || "").trim();
-          }
-        } else if (switchMode === "EXECUTE_DEPT") {
-          targetDept = (r.data.EXECUTE_DEPT || r.data.EXEC_DEPT || r.data.执行科室 || r.data.EXEC_DEPT_NAME || "").trim();
-          if (!targetDept) {
-            const inState = data.find((d) => d.id === r.id);
-            targetDept = (inState?.EXECUTE_DEPT || inState?.执行科室 || "").trim();
-          }
-        } else {
-          targetDept = selectedDept.trim();
-        }
-
-        r.data.DISPATCH_DEPT = targetDept;
-        if (!targetDept) {
-          r.manualDispatchCleared = true;
-        } else {
-          delete r.manualDispatchCleared;
-        }
-        mockApi.saveTaskDetailRecord(task.id, r);
-        if (targetDept) {
-          updatedCount++;
-        } else {
-          clearedCount++;
-        }
-      }
-    });
-
+    const updates = records
+      .filter((record: any) => selectedIds.includes(record.id))
+      .map((record: any) => ({ id: record.id, department: resolveSwitchTarget(record) }));
+    const updatedCount = updates.filter((item) => item.department).length;
+    const clearedCount = updates.length - updatedCount;
+    const switched = mockApi.switchTaskDetailDepartments(task.id, updates);
+    if (!switched.ok) {
+      toast(switched.reason || "切换科室失败", "error");
+      return;
+    }
     const modeText = switchMode === "ORDER_DEPT" ? "开单科室" : (switchMode === "EXECUTE_DEPT" ? "执行科室" : selectedDept);
 
     if (clearedCount > 0 && updatedCount > 0) {
@@ -349,8 +329,16 @@ export default function DataQuery() {
 
   const handleToggleDoNotIssue = () => {
     if (selectedIds.length === 0) return;
-    mockApi.toggleDoNotIssue(task!.id, selectedIds, !isAllDoNotIssue);
-    toast(isAllDoNotIssue ? "已重新下发" : "已设为不下发", "success");
+    if (task?.status === "END") {
+      toast("任务已结束，不能修改下发标记", "error");
+      return;
+    }
+    const result = mockApi.toggleDoNotIssue(task!.id, selectedIds, !isAllDoNotIssue);
+    if (!result.ok) {
+      toast(result.reason || "操作失败", "error");
+      return;
+    }
+    toast(isAllDoNotIssue ? "已恢复下发" : "已标记不下发", "success");
     fetchTaskData();
     setSelectedIds([]);
   };
@@ -411,6 +399,14 @@ export default function DataQuery() {
   }, []);
 
   const handleImport = () => {
+    if (task?.status === "END") {
+      toast("任务已结束，不能导入更新", "error");
+      return;
+    }
+    const terminalCount = data.filter((record) => record.fillStatus === 3 || record.fillStatus === 4).length;
+    if (terminalCount > 0) {
+      toast(`导入更新将跳过 ${terminalCount} 条审核通过或审核变更明细`, "warning");
+    }
     const targetFile = importFile || new File(["demo-content"], `${task?.name || "疑点明细"}_数据导入更新表.xlsx`, {
       type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     });
@@ -464,9 +460,9 @@ export default function DataQuery() {
   if (!task || !template)
     return <div className="p-6">加载中或任务未找到...</div>;
 
-  const queryFields = template.fields.filter((f) => f.isQueryable && (role === "ADMIN" || !f.adminVisible));
+  const queryFields = template.fields.filter((f) => f.isQueryable && (isManagementRole(role) || !f.adminVisible));
 
-  const aiProgressCount = data.filter((d) => d.fillStatus === 5).length;
+  const aiProgressCount = data.filter((d) => d.isAiFilled || d.fillStatus === 1).length;
   const aiTotalCount = data.length;
   
   const isAIFillingActive = data.some(d => d.fillStatus === 51);
@@ -477,7 +473,7 @@ export default function DataQuery() {
   const showAiProgress = template.templateType === "医保审核反馈" && aiTotalCount > 0 && hasEngagedAIFill;
 
   const configurableColumns: ColumnItem[] = template.fields
-    .filter(f => f.isShow !== false && (role === "ADMIN" || !f.adminVisible))
+    .filter(f => f.isShow !== false && (isManagementRole(role) || !f.adminVisible))
     .map(f => ({
       key: f.name,
       title: f.displayName || f.comment || f.name,
@@ -586,7 +582,7 @@ export default function DataQuery() {
         />
       ),
     },
-    ...template.fields.filter(f => f.isShow !== false && (role === "ADMIN" || !f.adminVisible) && !hiddenColumns.includes(f.name)).map((f) => ({
+    ...template.fields.filter(f => f.isShow !== false && (isManagementRole(role) || !f.adminVisible) && !hiddenColumns.includes(f.name)).map((f) => ({
       key: f.name,
       title: f.displayName || f.comment || f.name,
       width: "15%",
@@ -713,7 +709,7 @@ export default function DataQuery() {
         {/* Task Info */}
         <div className="flex items-center gap-3 mb-6 pb-4 border-b border-slate-100 flex-wrap">
           <h2 className="text-lg text-slate-700 font-medium">{task.name}</h2>
-          <Badge status="info">{TASK_STATUS[task.status]}</Badge>
+          <Badge status="info">{workflowStatusLabel(task.status)}</Badge>
           
           {showAiProgress && (
             <div className="flex items-center gap-3 ml-4 bg-slate-50 px-3 py-1.5 rounded-full border border-slate-200">
@@ -805,7 +801,7 @@ export default function DataQuery() {
                       : "text-red-600 border-red-200 hover:bg-red-50 hover:text-red-700"
                 }
               >
-                {isAllDoNotIssue ? "重新下发" : "不下发"}
+                {isAllDoNotIssue ? "恢复下发" : "标记不下发"}
               </Button>
               <Button
                 variant="outline"
@@ -1262,7 +1258,7 @@ export default function DataQuery() {
           isOpen={isColumnSettingsOpen}
           onClose={() => setIsColumnSettingsOpen(false)}
           columns={configurableColumns}
-          onSave={handleSaveColumns}
+          onConfirm={handleSaveColumns}
         />
         
         <Drawer
@@ -1350,7 +1346,7 @@ export default function DataQuery() {
               </section>
               
               {/* AI填报结果与依据 - 仅当记录存在AI结论时显示 */}
-              {(selectedRecord.fillStatus === 5 || selectedRecord.isAiFilled || (selectedRecord.aiResult && Object.keys(selectedRecord.aiResult).length > 0)) && (
+              {(selectedRecord.fillStatus === 1 || selectedRecord.isAiFilled || (selectedRecord.aiResult && Object.keys(selectedRecord.aiResult).length > 0)) && (
                 <section className="space-y-6">
                   {/* AI填报结果 (4个标准反馈字段) */}
                   <div>
@@ -1359,7 +1355,7 @@ export default function DataQuery() {
                       <div className="flex items-center gap-2">
                         <Badge status="success">AI已填报</Badge>
                         {selectedRecord.doNotIssue && (
-                          <Badge status="default">不下发</Badge>
+                          <Badge status="default">标记不下发</Badge>
                         )}
                       </div>
                     </div>
@@ -1373,7 +1369,7 @@ export default function DataQuery() {
 
                     <div className="bg-blue-50/50 rounded-lg p-5 border border-blue-100">
                       <div className="grid grid-cols-1 gap-y-5">
-                        {template.fields.filter(f => f.isFeedback && (role === "ADMIN" || !f.adminVisible)).map(f => {
+                        {template.fields.filter(f => f.isFeedback && (isManagementRole(role) || !f.adminVisible)).map(f => {
                           const val = selectedRecord?.aiResult?.[f.name] !== undefined ? selectedRecord?.aiResult?.[f.name] : selectedRecord?.[f.name];
                           const isAttachment = f.name.includes("ATTACHMENT") || f.comment?.includes("附件");
                           const hasValue = val !== undefined && val !== null && String(val).trim() !== "" && String(val).trim() !== "-";

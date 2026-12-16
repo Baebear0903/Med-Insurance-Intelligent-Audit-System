@@ -9,7 +9,7 @@ import { Select } from "@/src/components/ui/Select";
 import { motion, AnimatePresence } from "motion/react";
 import { toast } from "@/src/components/ui/Toast";
 import { mockApi } from "@/src/lib/mockData";
-import { DEPARTMENTS, TASK_STATUS } from "@/src/lib/constants";
+import { DEPARTMENTS, TASK_STATUS, workflowStatusLabel, workflowStatusTone } from "@/src/lib/constants";
 import { cn } from "@/src/lib/utils";
 
 
@@ -18,7 +18,7 @@ export function DataReview() {
   const [configurableColumns, setConfigurableColumns] = useState<ColumnItem[]>([
     { key: "name", title: "任务名称", visible: true },
     { key: "department", title: "下发科室", visible: true },
-    { key: "manager", title: "专管员", visible: true },
+    { key: "manager", title: "医保秘书", visible: true },
     { key: "status", title: "任务状态", visible: true },
     { key: "creator", title: "任务创建人", visible: true },
     { key: "dueDate", title: "截止时间", visible: true }
@@ -107,15 +107,10 @@ export function DataReview() {
 
     const children = allRawTasksRef.current?.filter((t: any) => t.parentId === task.id) || [];
     const pData = children.map((c: any, index: number) => {
-      let progress: string = TASK_STATUS[c.status as keyof typeof TASK_STATUS] || "填报中";
-      
-      // Since it's a DED (扣减) task where there's no real "审核通过", 
-      // let's follow the wording in the prompt:
-      // "1月院内扣减任务在进度弹窗中展示所有科室已读确认。" "外科已读、内科未读"
-      const isDeduction = task.name.includes("扣减");
+      let progress = workflowStatusLabel(c.status);
+      const isDeduction = task.name.includes("扣减") || task.templateId === "TPL_DED";
       if (isDeduction) {
-        if (c.status === "END" || c.status === "COMPLETE") progress = "已读确认";
-        else progress = "未读";
+        progress = c.readConfirmed || c.status === "END" || c.status === "COMPLETE" ? "已读确认" : "未读";
       }
 
       // calculate amounts just for demo, or mock it?
@@ -190,7 +185,7 @@ export function DataReview() {
     if (["审核完成", "已结束", "已读确认"].includes(progress)) return "success";
     if (progress === "已提交") return "info";
     if (progress === "已驳回") return "error";
-    if (["已撤回", "已取消"].includes(progress)) return "warning";
+    if (progress === "未读") return "default";
     if (progress === "填报中" || progress === "未读") return "default";
     return "default";
   };
@@ -198,7 +193,7 @@ export function DataReview() {
   const colHeaderMap: Record<string, React.ReactNode> = {
     name: <th key="name" className="font-medium p-3">任务名称</th>,
     department: <th key="department" className="font-medium p-3">下发科室</th>,
-    manager: <th key="manager" className="font-medium p-3">专管员</th>,
+    manager: <th key="manager" className="font-medium p-3">医保秘书</th>,
     status: <th key="status" className="font-medium p-3">任务状态</th>,
     creator: <th key="creator" className="font-medium p-3">任务创建人</th>,
     dueDate: <th key="dueDate" className="font-medium p-3">截止时间</th>,
@@ -210,13 +205,8 @@ export function DataReview() {
     manager: <td key="manager" className="p-3 text-slate-600">{row.manager}</td>,
     status: (
       <td key="status" className="p-3">
-        <Badge status={
-          row.status === "COMPLETE" || row.status === "END" ? "success" : 
-          row.status === "PUBLISH" ? "info" : 
-          row.status === "SUBMITTED" ? "warning" : 
-          row.status === "WITHDRAWN" ? "error" : "default"
-        }>
-          {TASK_STATUS[row.status as keyof typeof TASK_STATUS] || row.status}
+        <Badge status={workflowStatusTone(row.status)}>
+          {workflowStatusLabel(row.status)}
         </Badge>
       </td>
     ),
@@ -236,13 +226,8 @@ export function DataReview() {
     status: (
       <td key="status" className="p-3">
         {child.status !== undefined ? (
-          <Badge status={
-            ['END', 'COMPLETE'].includes(child.status) ? "success" : 
-            child.status === "SUBMITTED" ? "info" : 
-            child.status === "WITHDRAWN" ? "error" : 
-            ['CANCELLATION', 'BACK'].includes(child.status) ? "warning" : "default"
-          }>
-            {TASK_STATUS[child.status as keyof typeof TASK_STATUS] || "填报中"}
+          <Badge status={workflowStatusTone(child.status)}>
+            {workflowStatusLabel(child.status)}
           </Badge>
         ) : <span className="text-slate-500">-</span>}
       </td>
@@ -549,8 +534,6 @@ export function DataReview() {
                       { label: "已提交", value: "已提交" },
                       { label: "已驳回", value: "已驳回" },
                       { label: "审核完成", value: "审核完成" },
-                      { label: "已撤回", value: "已撤回" },
-                      { label: "已取消", value: "已取消" },
                       { label: "已结束", value: "已结束" }
                     ] : [
                       { label: "已读确认", value: "已读确认" },
@@ -582,7 +565,7 @@ export function DataReview() {
                     <th className="px-4 py-3 w-16">序号</th>
                     <th className="px-4 py-3">科室</th>
                     <th className="px-4 py-3">违规金额</th>
-                    <th className="px-4 py-3">专管员</th>
+                    <th className="px-4 py-3">医保秘书</th>
                     <th className="px-4 py-3">填报进度</th>
                     <th className="px-4 py-3 sticky right-0 bg-slate-50 z-10 shadow-[-1px_0_0_#e2e8f0]">操作</th>
                   </tr>

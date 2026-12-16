@@ -11,7 +11,8 @@ import { Drawer } from "@/src/components/ui/Drawer";
 import { Modal } from "@/src/components/ui/Modal";
 import { toast } from "@/src/components/ui/Toast";
 import { mockApi, Task, ReviewTemplate } from "@/src/lib/mockData";
-import { DEPARTMENTS, TASK_STATUS } from "@/src/lib/constants";
+import { DEPARTMENTS, detailStatusLabel, detailStatusTone, isManagementRole, workflowStatusLabel, workflowStatusTone } from "@/src/lib/constants";
+import { BusinessSnapshot, captureSnapshot } from "@/src/lib/auditStateMachine";
 import { useUser } from "@/src/lib/userContext";
 import { motion, AnimatePresence } from "motion/react";
 import { cn } from "@/src/lib/utils";
@@ -35,6 +36,7 @@ export function Audit() {
 
   // Active review record for modal
   const [activeRecord, setActiveRecord] = useState<any | null>(null);
+  const [auditBaseline, setAuditBaseline] = useState<BusinessSnapshot | null>(null);
 
   // Modal states
   const [auditModal, setAuditModal] = useState(false);
@@ -82,7 +84,7 @@ export function Audit() {
           const deptRef = parseInt(deptId) as keyof typeof DEPARTMENTS;
           const deptName = DEPARTMENTS[deptRef];
           if (deptName) {
-             detailRecords = detailRecords.filter(r => r.data.DISPATCH_DEPT === deptName || r.data.DISPATCH_DEPT === deptName + "专管员");
+             detailRecords = detailRecords.filter(r => r.data.DISPATCH_DEPT === deptName);
              const allTasks = mockApi.getTasks(1, 1000).data;
              const foundSubTask = allTasks.find(t => t.parentId === taskId && t.departmentId === deptRef);
              if (foundSubTask) {
@@ -110,7 +112,7 @@ export function Audit() {
   useEffect(() => {
     if (template && template.fields) {
       const items = template.fields
-        .filter(f => f.isShow !== false && (role === "ADMIN" || !f.adminVisible))
+        .filter(f => f.isShow !== false && (isManagementRole(role) || !f.adminVisible))
         .map(f => ({
           key: `data.${f.name}`,
           title: f.displayName || f.comment || f.name,
@@ -156,64 +158,43 @@ export function Audit() {
     mockApi.syncTaskStatus(tId, dId);
   };
 
+  const openAudit = (record: any) => {
+    if (task?.status === "END") {
+      toast("任务已结束，不能审核", "error");
+      return;
+    }
+    if (record.fillStatus === 3 || record.fillStatus === 4) {
+      toast("该明细已锁定，不能再审", "error");
+      return;
+    }
+    setActiveRecord(record);
+    setAuditBaseline(captureSnapshot(record));
+    setAuditForm({
+      confirm: (record.data.IS_APPEAL === "不申诉" || record.data.IS_APPEAL === "否") ? "NO_APPEAL" : ((record.data.IS_APPEAL === "申诉" || record.data.IS_APPEAL === "是") ? "APPEAL" : ""),
+      opinion: record.data.APPEAL_REASON || "",
+      evidence: (record.data.IS_APPEAL === "申诉" || record.data.IS_APPEAL === "是") ? (Array.isArray(record.evidence) ? [...record.evidence] : (record.data.APPEAL_ATTACHMENT ? record.data.APPEAL_ATTACHMENT.split(", ") : [])) : [],
+      remark: record.data.APPEAL_REMARK || ""
+    });
+    setAuditModal(true);
+  };
+
   const handleConfirmAudit = () => {
-    if (!activeRecord) return;
-    
-    const normalizeAppeal = (value: unknown): "APPEAL" | "NO_APPEAL" | "" => {
-      if (value === "申诉" || value === "是") return "APPEAL";
-      if (value === "不申诉" || value === "否") return "NO_APPEAL";
-      return "";
-    };
-    const origConfirm = normalizeAppeal(activeRecord.data.IS_APPEAL);
-    const origOpinion = activeRecord.data.APPEAL_REASON || "";
-    const origEvidence = Array.isArray(activeRecord.evidence) 
-      ? activeRecord.evidence 
-      : (activeRecord.data.APPEAL_ATTACHMENT ? activeRecord.data.APPEAL_ATTACHMENT.split(", ") : []);
-    const origRemark = activeRecord.data.APPEAL_REMARK || "";
-      
-    const isSame = 
-      origConfirm === auditForm.confirm &&
-      origOpinion === auditForm.opinion &&
-      origRemark === auditForm.remark &&
-      origEvidence.length === auditForm.evidence.length &&
-      origEvidence.every((val, i) => val === auditForm.evidence[i]);
-      
-    const newAuditStatus = isSame ? 1 : 9;
-    const newFillStatus = isSame ? 2 : 6;
-    
-    const updatedRecord = {
-      ...activeRecord,
-      fillStatus: newFillStatus,
-      auditStatus: newAuditStatus,
-      evidence: auditForm.evidence,
-      data: {
-        ...activeRecord.data,
-        IS_APPEAL: auditForm.confirm === "APPEAL" ? "申诉" : (auditForm.confirm === "NO_APPEAL" ? "不申诉" : ""),
-        APPEAL_REASON: auditForm.opinion,
-        APPEAL_REMARK: auditForm.remark,
-        APPEAL_ATTACHMENT: auditForm.evidence.join(", ")
-      }
-    };
-    
-    // Save to mock database
-    mockApi.saveTaskDetailRecord(taskId!, updatedRecord);
-    
-    toast(
-      isSame 
-        ? "审核完成，内容未修改，已标记为「审核通过」" 
-        : "审核完成，内容已修改并标记为「审核变更」", 
-      "success"
-    );
-    
-    // Trigger task_updated event to notify other screens
-    window.dispatchEvent(new Event("task_updated"));
-    
-    // Close modal & reload lists
+    if (!activeRecord || !taskId) return;
+    const result = mockApi.auditDetailRecord(taskId, activeRecord.id, {
+      IS_APPEAL: auditForm.confirm === "APPEAL" ? "申诉" : (auditForm.confirm === "NO_APPEAL" ? "不申诉" : ""),
+      APPEAL_REASON: auditForm.opinion,
+      APPEAL_REMARK: auditForm.remark,
+      APPEAL_ATTACHMENT: auditForm.evidence.join(", "),
+    }, "approve", auditBaseline);
+    if (!result.ok) {
+      toast(result.reason || "审核失败", "error");
+      return;
+    }
+    const outcome = result.record?.fillStatus;
+    toast(outcome === 3 ? "审核完成，内容未修改，已标记为「审核通过」" : "审核完成，已标记为「审核变更」", "success");
     setAuditModal(false);
-    fetchData(); // reload records
-    
-    // Sync completion status of tasks
-    checkAndCompleteTaskStatus(taskId!, deptId);
+    fetchData();
+    checkAndCompleteTaskStatus(taskId, deptId);
   };
 
   const handleConfirmChange = (val: "APPEAL" | "NO_APPEAL") => {
@@ -250,8 +231,8 @@ export function Audit() {
     </div>
   );
 
-  const queryFields = template.fields.filter(f => f.isQueryable && (role === "ADMIN" || !f.adminVisible));
-  const dynamicCols = template.fields.filter(f => f.isShow !== false && (role === "ADMIN" || !f.adminVisible)).map(f => ({
+  const queryFields = template.fields.filter(f => f.isQueryable && (isManagementRole(role) || !f.adminVisible));
+  const dynamicCols = template.fields.filter(f => f.isShow !== false && (isManagementRole(role) || !f.adminVisible)).map(f => ({
     key: `data.${f.name}`,
     title: f.displayName || f.comment || f.name,
     width: f.length > 100 ? "200px" : "120px",
@@ -266,12 +247,8 @@ export function Audit() {
   }));
 
   const getStatusBadge = (r: any) => {
-    if (r.auditStatus === 1) return <Badge status="success">审核通过</Badge>;
-    if (r.auditStatus === 9) return <Badge status="warning">审核变更</Badge>;
-    if (r.auditStatus === 2) return <Badge status="error">已驳回</Badge>;
-    if (r.auditStatus === 7) return <Badge status="info">填报中</Badge>;
-    if (r.auditStatus === 8) return <Badge status="warning">待审核</Badge>;
-    return <Badge status="default">待审核</Badge>;
+    const status = Number(r.fillStatus);
+    return <Badge status={detailStatusTone(status)}>{detailStatusLabel(status)}</Badge>;
   };
 
   const isDeductionTask = task?.templateId === "TPL_DED";
@@ -295,16 +272,8 @@ export function Audit() {
         <Button 
           variant="ghost" 
           size="sm" 
-          onClick={() => {
-            setActiveRecord(r);
-            setAuditForm({
-              confirm: (r.data.IS_APPEAL === "不申诉" || r.data.IS_APPEAL === "否") ? "NO_APPEAL" : ((r.data.IS_APPEAL === "申诉" || r.data.IS_APPEAL === "是") ? "APPEAL" : ""),
-              opinion: r.data.APPEAL_REASON || "",
-              evidence: (r.data.IS_APPEAL === "申诉" || r.data.IS_APPEAL === "是") ? (Array.isArray(r.evidence) ? [...r.evidence] : (r.data.APPEAL_ATTACHMENT ? r.data.APPEAL_ATTACHMENT.split(", ") : [])) : [],
-              remark: r.data.APPEAL_REMARK || ""
-            });
-            setAuditModal(true);
-          }}
+          disabled={task?.status === "END" || r.fillStatus === 3 || r.fillStatus === 4}
+          onClick={() => openAudit(r)}
           className="text-blue-600 font-medium px-2"
         >
           审核
@@ -312,7 +281,7 @@ export function Audit() {
         <Button
           variant="ghost"
           size="sm"
-          disabled={r.fillStatus === 3 || r.auditStatus === 2}
+          disabled={task?.status === "END" || Number(r.fillStatus) !== 6}
           onClick={() => {
             setActiveRecord(r);
             setRejectOpinion("");
@@ -327,11 +296,12 @@ export function Audit() {
   ] : [];
 
   const filteredRecords = records.filter(r => {
-    if (filterStatus === "填报中" && r.auditStatus !== 7) return false;
-    if (filterStatus === "待审核" && r.auditStatus !== 8) return false;
-    if (filterStatus === "已驳回" && r.auditStatus !== 2) return false;
-    if (filterStatus === "审核通过" && r.auditStatus !== 1) return false;
-    if (filterStatus === "审核变更" && r.auditStatus !== 9) return false;
+    const detailLabel = detailStatusLabel(Number(r.fillStatus));
+    if (filterStatus === "填报中" && ![0, 1, 2].includes(Number(r.fillStatus))) return false;
+    if (filterStatus === "待审核" && detailLabel !== "待审核") return false;
+    if (filterStatus === "已驳回" && detailLabel !== "审核驳回") return false;
+    if (filterStatus === "审核通过" && detailLabel !== "审核通过") return false;
+    if (filterStatus === "审核变更" && detailLabel !== "审核变更") return false;
 
     return Object.entries(appliedSearch).every(([key, val]) => {
       if (!val) return true;
@@ -348,103 +318,78 @@ export function Audit() {
   });
 
   const handleBulkAuditClick = () => {
+    if (task?.status === "END") {
+      toast("任务已结束，不能审核", "error");
+      return;
+    }
     if (selectedIds.length > 0) {
-      const hasFinalState = records.filter(r => selectedIds.includes(r.id)).some(r => r.auditStatus === 1 || r.auditStatus === 9 || r.auditStatus === 2);
-      if (hasFinalState) {
-        toast("部分记录不可批量审核，请重新选择", "error");
-        return;
-      }
       setBatchAuditOpinion("");
       setBatchAuditModal(true);
     }
   };
 
   const handleConfirmReject = () => {
-    if (!activeRecord || !taskId) {
+    if (!activeRecord || !taskId) return;
+    const result = mockApi.auditDetailRecord(taskId, activeRecord.id, activeRecord.data, "reject", null, rejectOpinion);
+    if (!result.ok) {
+      toast(result.reason || "驳回失败", "error");
       return;
     }
-    const updatedRecord = {
-      ...activeRecord,
-      fillStatus: 3,
-      auditStatus: 2, // 已驳回
-      reviewOpinion: rejectOpinion,
-    };
-    mockApi.saveTaskDetailRecord(taskId, updatedRecord);
-    
-    // Find subtask matching the department and set its status to WITHDRAWN
-    const allTasks = mockApi.getTasks(1, 1000).data;
-    const subtask = allTasks.find(t => t.parentId === taskId && DEPARTMENTS[t.departmentId as keyof typeof DEPARTMENTS] === activeRecord.data.DISPATCH_DEPT);
-    if (subtask) {
-      mockApi.updateTaskStatus(subtask.id, "WITHDRAWN");
-    }
-
-    setRecords(records.map(r => r.id === activeRecord.id ? updatedRecord : r));
     toast("已驳回该明细", "success");
     setRejectModal(false);
     setActiveRecord(null);
     setRejectOpinion("");
+    fetchData();
+    checkAndCompleteTaskStatus(taskId, deptId);
   };
 
   const handleConfirmBatchReject = () => {
-    if (selectedIds.length === 0) return;
-    
-    selectedIds.forEach(id => {
-      const rec = records.find(r => r.id === id);
-      if (rec) {
-        const updatedRecord = {
-          ...rec,
-          fillStatus: 3,
-          auditStatus: 2, // 已驳回
-          reviewOpinion: batchAuditOpinion,
-        };
-        mockApi.saveTaskDetailRecord(taskId!, updatedRecord);
-      }
+    if (!taskId || selectedIds.length === 0) return;
+    const targets = records.filter((record) => selectedIds.includes(record.id));
+    const pending = targets.filter((record) => Number(record.fillStatus) === 6);
+    if (pending.length === 0) {
+      toast("只有待审核明细可以驳回", "error");
+      return;
+    }
+    let rejected = 0;
+    pending.forEach((record) => {
+      const result = mockApi.auditDetailRecord(taskId, record.id, record.data, "reject", null, batchAuditOpinion);
+      if (result.ok) rejected += 1;
     });
-
-    toast(`已批量驳回已选的 ${selectedIds.length} 项数据审核！`, "success");
-    
-    window.dispatchEvent(new Event("task_updated"));
+    const skipped = targets.length - rejected;
+    toast(skipped > 0 ? `已驳回 ${rejected} 条待审核明细，其余 ${skipped} 条未驳回` : `已驳回 ${rejected} 条待审核明细`, skipped > 0 ? "warning" : "success");
     setBatchAuditModal(false);
     setSelectedIds([]);
     setBatchAuditOpinion("");
-    fetchData(); 
-    checkAndCompleteTaskStatus(taskId!, deptId);
+    fetchData();
+    checkAndCompleteTaskStatus(taskId, deptId);
   };
 
   const handleConfirmBatchApprove = () => {
-    if (selectedIds.length === 0) return;
-    
-    selectedIds.forEach(id => {
-      const rec = records.find(r => r.id === id);
-      if (rec) {
-        const updatedRecord = {
-          ...rec,
-          fillStatus: 2,
-          auditStatus: 1, // 审批通过
-        };
-        mockApi.saveTaskDetailRecord(taskId!, updatedRecord);
-      }
+    if (!taskId || selectedIds.length === 0) return;
+    const targets = records.filter((record) => selectedIds.includes(record.id));
+    const eligible = targets.filter((record) => [1, 2, 5, 6].includes(Number(record.fillStatus)) && record.fillStatus !== 0);
+    let approved = 0;
+    eligible.forEach((record) => {
+      const result = mockApi.auditDetailRecord(taskId, record.id, record.data, "approve", captureSnapshot(record));
+      if (result.ok) approved += 1;
     });
-
-    toast(`已批量通过已选的 ${selectedIds.length} 项数据审核！`, "success");
-    
-    window.dispatchEvent(new Event("task_updated"));
+    const skipped = targets.length - approved;
+    if (approved === 0) {
+      toast("批量审核通过仅适用于内容完整的 AI填报、已填报、审核驳回或待审核明细", "error");
+      return;
+    }
+    toast(skipped > 0 ? `已通过 ${approved} 条，跳过 ${skipped} 条未填报、不完整或终态明细` : `已通过 ${approved} 条明细`, skipped > 0 ? "warning" : "success");
     setBatchAuditModal(false);
     setSelectedIds([]);
     setBatchAuditOpinion("");
-    fetchData(); 
-    checkAndCompleteTaskStatus(taskId!, deptId);
+    fetchData();
+    checkAndCompleteTaskStatus(taskId, deptId);
   };
 
   const renderTopStatusBadge = () => {
     const targetStatus = subTask ? subTask.status : task.status;
-    const badgeStatus = ['END', 'COMPLETE'].includes(targetStatus) ? "success" : 
-                        targetStatus === "SUBMITTED" ? "info" : 
-                        targetStatus === "WITHDRAWN" ? "error" : 
-                        ['CANCELLATION', 'BACK'].includes(targetStatus) ? "warning" : "default";
-    const label = TASK_STATUS[targetStatus as keyof typeof TASK_STATUS] || "填报中";
-    
-    return <Badge status={badgeStatus} className="ml-3 font-normal">{label}</Badge>;
+    return <Badge status={workflowStatusTone(targetStatus)} className="ml-3 font-normal">{workflowStatusLabel(targetStatus)}</Badge>;
   };
 
   return (
@@ -457,7 +402,7 @@ export function Audit() {
           </h2>
         </div>
         <div className="flex items-center gap-3">
-          {!isDeductionTask && role === "ADMIN" && (
+          {!isDeductionTask && isManagementRole(role) && (
             <Button 
               variant="primary" 
               onClick={handleBulkAuditClick} 
@@ -810,7 +755,7 @@ export function Audit() {
             </div>
 
             {/* AI智能填报依据 - 仅当有AI填报结论时展示，同屏展示参考依据、思维链路、推理结论 */}
-            {activeRecord && (activeRecord.fillStatus === 5 || activeRecord.isAiFilled || (activeRecord.aiResult && Object.keys(activeRecord.aiResult).length > 0)) && (
+            {activeRecord && (activeRecord.fillStatus === 1 || activeRecord.isAiFilled || (activeRecord.aiResult && Object.keys(activeRecord.aiResult).length > 0)) && (
               <AiReasoningCard
                 record={activeRecord}
                 defaultExpanded={true}
