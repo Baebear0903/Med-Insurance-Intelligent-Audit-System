@@ -479,7 +479,7 @@ export default function DeductionDetails() {
         isOpen={isColumnSettingsOpen}
         onClose={() => setIsColumnSettingsOpen(false)}
         columns={configurableColumns as ColumnItem[]}
-        onSave={(newCols) => {
+        onConfirm={(newCols) => {
           setConfigurableColumns(newCols);
           setIsColumnSettingsOpen(false);
         }}

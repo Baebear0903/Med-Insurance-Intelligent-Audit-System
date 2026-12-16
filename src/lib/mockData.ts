@@ -1,10 +1,20 @@
 import { TASK_STATUS, AUDIT_STATUS, FILL_STATUS, DEPARTMENTS } from "./constants";
 import { generateManualDeductionRecords } from "./manualDeductionHelper";
 
+export const STORAGE_KEYS = {
+  MOCK_DATA_VERSION: "mock_data_version",
+  TASKS: "tasks_v27",
+  RECORDS: "records_v26",
+  TEMPLATES: "templates_v26",
+  taskDetails: (taskId: string) => `task_records_v26_${taskId}`,
+} as const;
+
+const MOCK_DATA_VERSION = "v34";
+
 if (typeof window !== 'undefined') {
-  if (localStorage.getItem("mock_data_version") !== "v33") {
+  if (localStorage.getItem(STORAGE_KEYS.MOCK_DATA_VERSION) !== MOCK_DATA_VERSION) {
       localStorage.clear();
-      localStorage.setItem("mock_data_version", "v33");
+      localStorage.setItem(STORAGE_KEYS.MOCK_DATA_VERSION, MOCK_DATA_VERSION);
   }
 }
 
@@ -401,11 +411,31 @@ ALL_MOCK_DETAILS["task_records_T_2024_01_DED"] = generateDEDRecords("1", true).m
 ALL_MOCK_DETAILS["task_records_T_2024_02_DED"] = generateDEDRecords("2", false).map((r, i) => i === 11 ? { ...r, doNotIssue: true } : r);
 ALL_MOCK_DETAILS["task_records_T_MANUAL_DEFAULT_01"] = generateManualDeductionRecords("其他分类", "2024-03", 6);
 
+function applyDerivedParentStatus(task: Task, tasks: Task[]) {
+  if (task.parentId) return;
+  const children = tasks.filter((item) => item.parentId === task.id);
+  if (children.length === 0) return;
+
+  const allEnd = children.every((child) => child.status === "END");
+  const allCompleteOrEnd = children.every((child) => child.status === "COMPLETE" || child.status === "END");
+  const allSubmittedOrEnd = children.every((child) => child.status === "SUBMITTED" || child.status === "END");
+
+  if (allEnd) {
+    task.status = "END";
+  } else if (allCompleteOrEnd && children.some((child) => child.status === "COMPLETE")) {
+    task.status = "COMPLETE";
+  } else if (allSubmittedOrEnd) {
+    task.status = "SUBMITTED";
+  } else if (task.status !== "PUBLISH") {
+    task.status = "PUBLISH";
+  }
+}
+
 let activeIntervals: Record<string, NodeJS.Timeout> = {};
 
 export const mockApi = {
   startAIFill: (taskId: string, restart = true) => {
-    let tasks = JSON.parse(localStorage.getItem("tasks_v25") || "null");
+    let tasks = JSON.parse(localStorage.getItem(STORAGE_KEYS.TASKS) || "null");
     let isSubtask = false;
     let parentId = null;
     if (tasks) {
@@ -416,7 +446,7 @@ export const mockApi = {
       }
     }
     const realTaskId = isSubtask ? parentId : taskId;
-    const key = `task_records_v26_${realTaskId}`;
+    const key = STORAGE_KEYS.taskDetails(realTaskId);
     let data = JSON.parse(localStorage.getItem(key) || "null");
     if (data) {
       if (restart) {
@@ -517,7 +547,7 @@ export const mockApi = {
     }
   },
   abortAIFill: (taskId: string) => {
-    let tasks = JSON.parse(localStorage.getItem("tasks_v27") || "null");
+    let tasks = JSON.parse(localStorage.getItem(STORAGE_KEYS.TASKS) || "null");
     let isSubtask = false;
     let parentId = null;
     if (tasks) {
@@ -528,7 +558,7 @@ export const mockApi = {
       }
     }
     const realTaskId = isSubtask ? parentId : taskId;
-    const key = `task_records_v26_${realTaskId}`;
+    const key = STORAGE_KEYS.taskDetails(realTaskId);
     
     if (activeIntervals[key]) {
       clearInterval(activeIntervals[key]);
@@ -548,47 +578,50 @@ export const mockApi = {
     }
   },
   completeAIFill: () => {},
-  resetData: () => {},
+  resetData: () => {
+    const staleKeys: string[] = [];
+    for (let index = 0; index < localStorage.length; index += 1) {
+      const key = localStorage.key(index);
+      if (!key) continue;
+      if (
+        key === STORAGE_KEYS.TASKS ||
+        key === STORAGE_KEYS.RECORDS ||
+        key === STORAGE_KEYS.TEMPLATES ||
+        key.startsWith("task_records_")
+      ) {
+        staleKeys.push(key);
+      }
+    }
+    staleKeys.forEach((key) => localStorage.removeItem(key));
+    localStorage.setItem(STORAGE_KEYS.TASKS, JSON.stringify(INITIAL_TASKS));
+    localStorage.setItem(STORAGE_KEYS.RECORDS, JSON.stringify(INITIAL_REPORTS));
+    localStorage.setItem(STORAGE_KEYS.TEMPLATES, JSON.stringify(INITIAL_TEMPLATES));
+    Object.keys(ALL_MOCK_DETAILS).forEach((key) => {
+      const taskId = key.replace("task_records_", "");
+      localStorage.setItem(STORAGE_KEYS.taskDetails(taskId), JSON.stringify(ALL_MOCK_DETAILS[key]));
+    });
+    localStorage.setItem(STORAGE_KEYS.MOCK_DATA_VERSION, MOCK_DATA_VERSION);
+    window.dispatchEvent(new Event("task_updated"));
+  },
 
   getTasks: (page = 1, pageSize = 10, filters: any = {}): { data: Task[], total: number } => {
-    let tasks = JSON.parse(localStorage.getItem("tasks_v27") || "null");
+    let tasks = JSON.parse(localStorage.getItem(STORAGE_KEYS.TASKS) || "null");
     
     if (!tasks) {
       tasks = INITIAL_TASKS;
-      localStorage.setItem("tasks_v27", JSON.stringify(tasks));
-      localStorage.setItem("records_v26", JSON.stringify(INITIAL_REPORTS));
-      localStorage.setItem("templates_v26", JSON.stringify(INITIAL_TEMPLATES));
+      localStorage.setItem(STORAGE_KEYS.TASKS, JSON.stringify(tasks));
+      localStorage.setItem(STORAGE_KEYS.RECORDS, JSON.stringify(INITIAL_REPORTS));
+      localStorage.setItem(STORAGE_KEYS.TEMPLATES, JSON.stringify(INITIAL_TEMPLATES));
       Object.keys(ALL_MOCK_DETAILS).forEach(key => {
-         const newKey = key.replace("task_records_", "task_records_v26_");
+         const newKey = STORAGE_KEYS.taskDetails(key.replace("task_records_", ""));
          localStorage.setItem(newKey, JSON.stringify(ALL_MOCK_DETAILS[key]));
       });
     } else {
       tasks = tasks.filter((t: Task) => t.id !== "T_MANUAL_DEFAULT_01");
     }
 
-    // Dynamically calculate parent status based on children before filtering
     tasks.forEach((task: Task) => {
-        if (!task.parentId) {
-            const children = tasks.filter((t: Task) => t.parentId === task.id);
-            if (children.length > 0) {
-                // If there are children, the parent status is determined by children
-                const allEnd = children.every((c: Task) => c.status === "END");
-                const allSubmittedOrEnd = children.every((c: Task) => c.status === "SUBMITTED" || c.status === "END");
-                
-                if (allEnd) {
-                    task.status = "END";
-                } else if (allSubmittedOrEnd) {
-                    task.status = "SUBMITTED";
-                } else {
-                    // if not all submitted, and at least some children exist, task is PUBLISH
-                    if (task.status !== "END" && task.status !== "SUBMITTED" && task.status !== "PUBLISH") {
-                        task.status = "PUBLISH";
-                    } else if (task.status === "SUBMITTED" || task.status === "END") {
-                        task.status = "PUBLISH";
-                    }
-                }
-            }
-        }
+      applyDerivedParentStatus(task, tasks);
     });
 
     let filtered = [...tasks].sort((a, b) => new Date(b.createTime).getTime() - new Date(a.createTime).getTime());
@@ -613,31 +646,17 @@ export const mockApi = {
   },
 
   getTaskById: (id: string): Task | null => {
-    let tasks = JSON.parse(localStorage.getItem("tasks_v27") || "null");
+    let tasks = JSON.parse(localStorage.getItem(STORAGE_KEYS.TASKS) || "null");
     if (!tasks) tasks = INITIAL_TASKS;
     const task = tasks.find((t: Task) => t.id === id);
     if (!task) return null;
     
-    if (!task.parentId) {
-        const children = tasks.filter((t: Task) => t.parentId === task.id);
-        if (children.length > 0) {
-            const allEnd = children.every((c: Task) => c.status === "END");
-            const allSubmittedOrEnd = children.every((c: Task) => c.status === "SUBMITTED" || c.status === "END");
-            
-            if (allEnd) {
-                task.status = "END";
-            } else if (allSubmittedOrEnd) {
-                task.status = "SUBMITTED";
-            } else {
-                task.status = "PUBLISH";
-            }
-        }
-    }
+    applyDerivedParentStatus(task, tasks);
     return task;
   },
 
   getReviewRecords: (taskId?: string): ReviewRecord[] => {
-    let records = JSON.parse(localStorage.getItem("records_v26") || "null");
+    let records = JSON.parse(localStorage.getItem(STORAGE_KEYS.RECORDS) || "null");
     if (!records) records = INITIAL_REPORTS;
     if (taskId) {
       return records.filter((r: ReviewRecord) => r.taskId === taskId);
@@ -646,7 +665,7 @@ export const mockApi = {
   },
 
   getTemplates: (search = "", status?: string, typeFilter?: string): ReviewTemplate[] => {
-    let templates = JSON.parse(localStorage.getItem("templates_v26") || "null");
+    let templates = JSON.parse(localStorage.getItem(STORAGE_KEYS.TEMPLATES) || "null");
     if (!templates) {
       templates = INITIAL_TEMPLATES;
     } else {
@@ -711,7 +730,7 @@ export const mockApi = {
         }
       });
       if (modified) {
-        localStorage.setItem("templates_v26", JSON.stringify(templates));
+        localStorage.setItem(STORAGE_KEYS.TEMPLATES, JSON.stringify(templates));
       }
     }
     let filtered = templates;
@@ -722,7 +741,7 @@ export const mockApi = {
   },
 
   saveTemplate: (template: ReviewTemplate) => {
-    let templates = JSON.parse(localStorage.getItem("templates_v26") || "null");
+    let templates = JSON.parse(localStorage.getItem(STORAGE_KEYS.TEMPLATES) || "null");
     if (!templates) templates = INITIAL_TEMPLATES;
     const index = templates.findIndex((t: ReviewTemplate) => t.id === template.id);
     if (index > -1) {
@@ -732,12 +751,18 @@ export const mockApi = {
       template.createTime = new Date().toLocaleString();
       templates.unshift(template);
     }
-    localStorage.setItem("templates_v26", JSON.stringify(templates));
+    localStorage.setItem(STORAGE_KEYS.TEMPLATES, JSON.stringify(templates));
   },
-  deleteTemplates: (..._args: any[]) => {},
+  deleteTemplates: (ids: string[] = []) => {
+    let templates = JSON.parse(localStorage.getItem(STORAGE_KEYS.TEMPLATES) || "null");
+    if (!templates) templates = INITIAL_TEMPLATES;
+    const removing = new Set(ids);
+    templates = templates.filter((template: ReviewTemplate) => !removing.has(template.id));
+    localStorage.setItem(STORAGE_KEYS.TEMPLATES, JSON.stringify(templates));
+  },
 
   updateTaskStatus: (taskId: string, status: keyof typeof TASK_STATUS) => {
-    let tasks = JSON.parse(localStorage.getItem("tasks_v27") || "null");
+    let tasks = JSON.parse(localStorage.getItem(STORAGE_KEYS.TASKS) || "null");
     if (!tasks) return;
     const index = tasks.findIndex((t: Task) => t.id === taskId);
     if (index > -1) {
@@ -754,7 +779,7 @@ export const mockApi = {
         });
       }
 
-      localStorage.setItem("tasks_v27", JSON.stringify(tasks));
+      localStorage.setItem(STORAGE_KEYS.TASKS, JSON.stringify(tasks));
       
       // For deductions, update parent if all children are END
       if (tasks[index].parentId && status === "END") {
@@ -765,7 +790,7 @@ export const mockApi = {
               if (parentIdx > -1) {
                   tasks[parentIdx].status = "END";
                   tasks[parentIdx].updateTime = new Date().toLocaleString();
-                  localStorage.setItem("tasks_v27", JSON.stringify(tasks));
+                  localStorage.setItem(STORAGE_KEYS.TASKS, JSON.stringify(tasks));
               }
           }
       }
@@ -773,7 +798,7 @@ export const mockApi = {
   },
 
   getTaskDetailRecords: (taskId: string, includeDoNotIssue: boolean = true) => {
-    let tasks = JSON.parse(localStorage.getItem("tasks_v27") || "null");
+    let tasks = JSON.parse(localStorage.getItem(STORAGE_KEYS.TASKS) || "null");
     let isSubtask = false;
     let parentId = null;
     let currentDeptName = null;
@@ -787,7 +812,7 @@ export const mockApi = {
     }
 
     const realTaskId = isSubtask ? parentId : taskId;
-    const key = `task_records_v26_${realTaskId}`;
+    const key = STORAGE_KEYS.taskDetails(realTaskId);
     let data = JSON.parse(localStorage.getItem(key) || "null");
 
     if (!data && ALL_MOCK_DETAILS[`task_records_${realTaskId}`]) {
@@ -854,19 +879,19 @@ export const mockApi = {
 
   dispatchTask: (taskId: string) => {
       // Just mock returning true for deduction tasks if they are dispatched
-      let tasks = JSON.parse(localStorage.getItem("tasks_v27") || "null");
+      let tasks = JSON.parse(localStorage.getItem(STORAGE_KEYS.TASKS) || "null");
       if (!tasks) return false;
       const index = tasks.findIndex((t: Task) => t.id === taskId);
       if (index > -1 && tasks[index].status === "CREATE") {
           tasks[index].status = "PUBLISH";
-          localStorage.setItem("tasks_v27", JSON.stringify(tasks));
+          localStorage.setItem(STORAGE_KEYS.TASKS, JSON.stringify(tasks));
           return true;
       }
       return false;
   },
 
   saveTaskDetailRecord: (taskId: string, record: any) => {
-    let tasks = JSON.parse(localStorage.getItem("tasks_v27") || "null");
+    let tasks = JSON.parse(localStorage.getItem(STORAGE_KEYS.TASKS) || "null");
     let isSubtask = false;
     let parentId = null;
     if (tasks) {
@@ -877,7 +902,7 @@ export const mockApi = {
       }
     }
     const realTaskId = isSubtask ? parentId : taskId;
-    const key = `task_records_v26_${realTaskId}`;
+    const key = STORAGE_KEYS.taskDetails(realTaskId);
     let data = JSON.parse(localStorage.getItem(key) || "null");
     if (!data) return;
     const idx = data.findIndex((d: any) => d.id === record.id);
@@ -887,7 +912,7 @@ export const mockApi = {
     }
   },
   toggleDoNotIssue: (taskId: string, ids: string[], doNotIssue: boolean) => {
-    let tasks = JSON.parse(localStorage.getItem("tasks_v27") || "null");
+    let tasks = JSON.parse(localStorage.getItem(STORAGE_KEYS.TASKS) || "null");
     let isSubtask = false;
     let parentId = null;
     if (tasks) {
@@ -898,7 +923,7 @@ export const mockApi = {
       }
     }
     const realTaskId = isSubtask ? parentId : taskId;
-    const key = `task_records_v26_${realTaskId}`;
+    const key = STORAGE_KEYS.taskDetails(realTaskId);
     let data = JSON.parse(localStorage.getItem(key) || "null");
     if (!data) return;
     data = data.map((d: any) => {
@@ -910,20 +935,142 @@ export const mockApi = {
     localStorage.setItem(key, JSON.stringify(data));
     window.dispatchEvent(new Event("task_updated"));
   },
-  deleteTaskDetailRecords: (..._args: any[]) => {},
-  
-  deleteTask: (taskId: string) => {
-    let tasks = JSON.parse(localStorage.getItem("tasks_v27") || "null");
+  deleteTaskDetailRecords: (taskId: string, ids: string[]) => {
+    const tasks = JSON.parse(localStorage.getItem(STORAGE_KEYS.TASKS) || "null") as Task[] | null;
+    let realTaskId = taskId;
     if (tasks) {
-      tasks = tasks.filter((t: any) => t.id !== taskId);
-      localStorage.setItem("tasks_v27", JSON.stringify(tasks));
-      localStorage.removeItem(`task_records_v26_${taskId}`);
-      window.dispatchEvent(new Event("task_updated"));
+      const task = tasks.find((item) => item.id === taskId);
+      if (task?.parentId) realTaskId = task.parentId;
     }
+    const key = STORAGE_KEYS.taskDetails(realTaskId);
+    let data = JSON.parse(localStorage.getItem(key) || "null");
+    if (!data && ALL_MOCK_DETAILS[`task_records_${realTaskId}`]) {
+      data = ALL_MOCK_DETAILS[`task_records_${realTaskId}`];
+    }
+    if (!Array.isArray(data)) return;
+    const removing = new Set(ids);
+    localStorage.setItem(key, JSON.stringify(data.filter((record: { id: string }) => !removing.has(record.id))));
+    window.dispatchEvent(new Event("task_updated"));
+  },
+
+  deleteTask: (taskId: string) => {
+    const stored = JSON.parse(localStorage.getItem(STORAGE_KEYS.TASKS) || "null") as Task[] | null;
+    if (!stored) return;
+    const removedIds = new Set<string>();
+    const collect = (id: string) => {
+      if (removedIds.has(id)) return;
+      removedIds.add(id);
+      stored.filter((task) => task.parentId === id).forEach((child) => collect(child.id));
+    };
+    collect(taskId);
+    const tasks = stored.filter((task) => !removedIds.has(task.id));
+    localStorage.setItem(STORAGE_KEYS.TASKS, JSON.stringify(tasks));
+    removedIds.forEach((id) => localStorage.removeItem(STORAGE_KEYS.taskDetails(id)));
+    const records = JSON.parse(localStorage.getItem(STORAGE_KEYS.RECORDS) || "null") as ReviewRecord[] | null;
+    if (Array.isArray(records)) {
+      localStorage.setItem(
+        STORAGE_KEYS.RECORDS,
+        JSON.stringify(records.filter((record) => !removedIds.has(record.taskId)))
+      );
+    }
+    window.dispatchEvent(new Event("task_updated"));
+  },
+
+  createTask: (input: {
+    name: string;
+    dueDate: string;
+    templateId: string;
+    templateName: string;
+    departmentId: Task["departmentId"];
+    belongingMonth?: string;
+    creator?: string;
+  }) => {
+    if (!localStorage.getItem(STORAGE_KEYS.TASKS)) {
+      mockApi.getTasks(1, 1);
+    }
+    const tasks = JSON.parse(localStorage.getItem(STORAGE_KEYS.TASKS) || "[]") as Task[];
+    const now = new Date();
+    const pad = (value: number) => String(value).padStart(2, "0");
+    const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+    const newTask: Task = {
+      id: "T" + Date.now(),
+      name: input.name,
+      year: input.belongingMonth?.split("-")[0] || String(now.getFullYear()),
+      departmentId: input.departmentId,
+      templateId: input.templateId,
+      templateName: input.templateName,
+      status: "CREATE",
+      creator: input.creator || "当前用户",
+      createTime: stamp,
+      updateTime: stamp,
+      dueDate: input.dueDate,
+      belongingMonth: input.belongingMonth,
+    };
+    tasks.push(newTask);
+    localStorage.setItem(STORAGE_KEYS.TASKS, JSON.stringify(tasks));
+    window.dispatchEvent(new Event("task_updated"));
+    return newTask;
+  },
+
+  endTask: (taskId: string) => {
+    const tasks = JSON.parse(localStorage.getItem(STORAGE_KEYS.TASKS) || "null") as Task[] | null;
+    if (!tasks) return false;
+    const stamp = new Date().toLocaleString();
+    let updated = false;
+    tasks.forEach((task) => {
+      if (task.id === taskId || task.parentId === taskId) {
+        task.status = "END";
+        task.updateTime = stamp;
+        updated = true;
+      }
+    });
+    if (!updated) return false;
+    localStorage.setItem(STORAGE_KEYS.TASKS, JSON.stringify(tasks));
+    window.dispatchEvent(new Event("task_updated"));
+    return true;
+  },
+
+  syncTaskStatus: (taskId: string, deptId?: string | null) => {
+    const tasks = JSON.parse(localStorage.getItem(STORAGE_KEYS.TASKS) || "null") as Task[] | null;
+    if (!tasks) return;
+    const deptRef = deptId && deptId !== "all" ? parseInt(deptId, 10) : null;
+    const deptName = deptRef ? DEPARTMENTS[deptRef as keyof typeof DEPARTMENTS] : null;
+    const subtask = deptRef ? tasks.find((task) => task.parentId === taskId && task.departmentId === deptRef) : null;
+    const allDetails = mockApi.getTaskDetailRecords(taskId, false);
+    const stamp = new Date().toLocaleString();
+
+    if (subtask && deptName) {
+      const subtaskDetails = allDetails.filter((record: any) => record.data.DISPATCH_DEPT === deptName || record.data.DISPATCH_DEPT === `${deptName}专管员`);
+      const subtaskAllAudited = subtaskDetails.every((record: any) => record.auditStatus === 1 || record.auditStatus === 9);
+      if (subtaskAllAudited && subtaskDetails.length > 0) {
+        const index = tasks.findIndex((task) => task.id === subtask.id);
+        if (index > -1) {
+          tasks[index].status = "COMPLETE";
+          tasks[index].updateTime = stamp;
+        }
+      }
+    }
+
+    const allAudited = allDetails.every((record: any) => record.auditStatus === 1 || record.auditStatus === 9);
+    if (allAudited && allDetails.length > 0) {
+      const parentIndex = tasks.findIndex((task) => task.id === taskId);
+      if (parentIndex > -1) {
+        tasks[parentIndex].status = "COMPLETE";
+        tasks[parentIndex].updateTime = stamp;
+      }
+      tasks.forEach((task, index) => {
+        if (task.parentId === taskId) {
+          tasks[index].status = "COMPLETE";
+          tasks[index].updateTime = stamp;
+        }
+      });
+    }
+
+    localStorage.setItem(STORAGE_KEYS.TASKS, JSON.stringify(tasks));
   },
 
   addTask: (taskName: string, templateId: string, businessCategory?: string, belongingMonth?: string, isManual?: boolean, isDeductionOnly?: boolean) => {
-    let tasks = JSON.parse(localStorage.getItem("tasks_v27") || "null");
+    let tasks = JSON.parse(localStorage.getItem(STORAGE_KEYS.TASKS) || "null");
     if (!tasks) tasks = INITIAL_TASKS;
     const newTask: Task = {
         id: "T_CUSTOM_" + Date.now() + "_" + Math.floor(Math.random() * 10000),
@@ -943,12 +1090,12 @@ export const mockApi = {
         isDeductionOnly
     };
     tasks.unshift(newTask);
-    localStorage.setItem("tasks_v27", JSON.stringify(tasks));
+    localStorage.setItem(STORAGE_KEYS.TASKS, JSON.stringify(tasks));
     return newTask;
   },
 
   updateTaskDetails: (taskId: string, newRecords: any[]) => {
-    const key = `task_records_v26_${taskId}`;
+    const key = STORAGE_KEYS.taskDetails(taskId);
     localStorage.setItem(key, JSON.stringify(newRecords));
     window.dispatchEvent(new Event("task_updated"));
   }

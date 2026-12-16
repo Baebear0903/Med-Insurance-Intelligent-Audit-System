@@ -27,15 +27,15 @@
 | 子路由路径 | 页面文件 | 归属父菜单 | 备注 |
 | :--- | :--- | :--- | :--- |
 | `/task-management/task-list/data-query/index` | `src/pages/task-management/task-list/data-query/index.tsx` | 任务列表 | 明细查询、切科、标记不下发、单条 AI 填报 |
-| `/task-management/task-list/import-records/index` | `src/pages/task-management/task-list/import-records/index.tsx` | 任务列表 | **当前漏配 `activeMenuMap`** |
+| `/task-management/task-list/import-records/index` | `src/pages/task-management/task-list/import-records/index.tsx` | 任务列表 | 已映射 `activeMenuMap` 到任务列表 |
 | `/task-management/task-list/issue-data/index` | `src/pages/task-management/task-list/issue-data/index.tsx` | 任务列表 | 与 `import-records` 重复包装同一视图 |
 | `/task-fill-report/departments/fill-report/index` | `src/pages/task-fill-report/departments/fill-report/index.tsx` | 任务填报 | 科室明细填报、AI 只读参考、附件列表 |
-| `/task-fill-report/departments/fill-report/charge-details` | `src/pages/task-fill-report/departments/fill-report/charge-details/index.tsx` | 任务填报 | 三层收费明细；**当前漏配 `activeMenuMap`** |
+| `/task-fill-report/departments/fill-report/charge-details` | `src/pages/task-fill-report/departments/fill-report/charge-details/index.tsx` | 任务填报 | 三层收费明细；已映射 `activeMenuMap` 到任务填报 |
 | `/data-review/audit/index` | `src/pages/data-review/audit/index.tsx` | 数据审核 | 审核/直审明细、单条 AI 填报 |
 | `/data-review/historical-data/index` | `src/pages/data-review/historical-data/index.tsx` | 数据审核 | 占位页 |
 | `/review-template/add-review-template/index` | `src/pages/review-template/add-review-template/index.tsx` | 审核模板配置 | 模板向导设计器 |
 | `/deduction-management/task-details/index` | `src/pages/deduction-management/task-details/index.tsx` | 院内扣减管理 | 业务分类 + 所属年月扣减明细清单 |
-| `/deduction-management/import-records/index` | `src/pages/deduction-management/import-records/index.tsx` | 院内扣减管理 | 扣减导入记录；**当前漏配 `activeMenuMap`** |
+| `/deduction-management/import-records/index` | `src/pages/deduction-management/import-records/index.tsx` | 院内扣减管理 | 扣减导入记录；已映射 `activeMenuMap` 到院内扣减管理 |
 
 ---
 
@@ -43,10 +43,10 @@
 
 | 存储模块 | 源码位置 | 当前 Key（含遗留分裂风险） | 备注 |
 | :--- | :--- | :--- | :--- |
-| 全局演示版本重置 | `src/lib/mockData.ts` | `mock_data_version` (`"v33"`) | 版本变更时执行 `localStorage.clear()` 重种种子 |
-| 主/子任务列表 | `src/lib/mockData.ts`、`task-list/index.tsx`、`audit/index.tsx` | **`tasks_v27` / `tasks_v25` / `tasks_v24`（分裂 Bug！）** | **M1 必须统一为单一导出常量 `STORAGE_KEYS.TASKS`，禁止页面直接裸读 `localStorage`** |
-| 任务明细 | `src/lib/mockData.ts` | `task_details_${taskId}` 等 | 统一收口通过 `mockApi` 读写 |
-| 模板与汇报记录 | `src/lib/mockData.ts` | `templates_v26`、`records_v26` | M1 同步收口至 `STORAGE_KEYS` |
+| 全局演示版本重置 | `src/lib/mockData.ts` | `STORAGE_KEYS.MOCK_DATA_VERSION`（`mock_data_version` = `"v34"`） | 版本变更时执行 `localStorage.clear()` 重种种子 |
+| 主/子任务列表 | `src/lib/mockData.ts` | `STORAGE_KEYS.TASKS`（`tasks_v27`） | 页面通过 `mockApi.createTask` / `endTask` / `deleteTask` / `syncTaskStatus` 读写，禁止裸读 `localStorage` |
+| 任务明细 | `src/lib/mockData.ts` | `STORAGE_KEYS.taskDetails(taskId)`（`task_records_v26_${taskId}`） | 统一收口通过 `mockApi` 读写 |
+| 模板与汇报记录 | `src/lib/mockData.ts` | `STORAGE_KEYS.TEMPLATES`（`templates_v26`）、`STORAGE_KEYS.RECORDS`（`records_v26`） | 已收口至 `STORAGE_KEYS` |
 | 扣减生成元数据 | `src/lib/deductionGenerationStore.ts` | `deduction_generation_meta_v1`、`viewed_deduction_tasks` | 已结束任务手动生成/重生成扣减追踪 |
 | 医保业务分类 | `src/lib/insuranceCategoryStore.ts` | `insurance_categories_config` | 19 项内置分类 + 动态扩展配置 |
 | 医保秘书配置 | `src/lib/medicalSecretaryStore.ts` | `medical_secretaries_config_v1` | 外部门户用户 ↔ 院内分管科室一对多绑定 |
@@ -70,7 +70,7 @@
 | `Select` | `src/components/ui/Select.tsx` | `options`, `value`, `onChange`, `multiple`, `allowClear`, `disabled`, `size` |
 | `Pagination` | `src/components/ui/Pagination.tsx` | `current`, `total`, `pageSize`, `showSizeChanger`, `showTotal`, `onPageSizeChange`, `onChange` |
 | `Toast` | `src/components/ui/Toast.tsx` | `toast.success / error / warning / info / loading / dismiss` |
-| `ColumnSettingsModal` | `src/components/ColumnSettingsModal.tsx` | 回调名为 **`onConfirm`**（`deduction-management/details.tsx` 当前误传 `onSave`） |
+| `ColumnSettingsModal` | `src/components/ColumnSettingsModal.tsx` | 回调名为 **`onConfirm`**（扣减明细页已改为 `onConfirm`） |
 | `AiReasoningCard` | `src/components/AiReasoningCard.tsx` | M3 升级为右侧 AI 分析 5 段结构面板（独立支持折叠/展开与文书双视图） |
 
 ---

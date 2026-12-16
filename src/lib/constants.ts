@@ -127,20 +127,26 @@ export const visibleMenuItems = [
 export const hiddenRoutes = [
   "/task-management/task-list/issue-data/index",
   "/task-management/task-list/data-query/index",
+  "/task-management/task-list/import-records/index",
   "/task-fill-report/departments/fill-report/index",
+  "/task-fill-report/departments/fill-report/charge-details",
   "/data-review/audit/index",
   "/data-review/historical-data/index",
   "/review-template/add-review-template/index",
   "/deduction-management/task-details/index",
+  "/deduction-management/import-records/index",
 ];
 
 // Mapping hidden routes to their parent active menu
 export const activeMenuMap: Record<string, string> = {
   "/task-management/task-list/issue-data/index": "/task-management/task-list/index",
   "/task-management/task-list/data-query/index": "/task-management/task-list/index",
+  "/task-management/task-list/import-records/index": "/task-management/task-list/index",
   "/task-fill-report/departments/fill-report/index": "/task-fill-report/departments/index",
+  "/task-fill-report/departments/fill-report/charge-details": "/task-fill-report/departments/index",
   "/data-review/audit/index": "/data-review/index",
   "/data-review/historical-data/index": "/data-review/index",
   "/review-template/add-review-template/index": "/review-template/index",
   "/deduction-management/task-details/index": "/deduction-management/index",
+  "/deduction-management/import-records/index": "/deduction-management/index",
 };

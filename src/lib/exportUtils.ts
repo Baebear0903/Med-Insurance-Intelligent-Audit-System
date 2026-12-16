@@ -57,6 +57,26 @@ export async function downloadZipWithExcel(
   URL.revokeObjectURL(url);
 }
 
+export function exportExcelTemplate(headers: string[], filename: string) {
+  if (headers.length === 0) return false;
+
+  const worksheet = XLSX.utils.aoa_to_sheet([headers]);
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, "导入模板");
+  const buffer = XLSX.write(workbook, { bookType: "xlsx", type: "array" });
+  const blob = new Blob([buffer], { type: "application/octet-stream" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename.endsWith(".xlsx") ? filename : `${filename}.xlsx`;
+  link.style.visibility = "hidden";
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+  return true;
+}
+
 export function exportToExcel(data: any[], filename: string) {
   if (data.length === 0) return;
 

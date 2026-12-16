@@ -52,8 +52,13 @@ export const UserProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setUserNameState(ROLE_USER_NAMES[newRole] || "赖礼尊");
     }
     
-    // Redirect if current page is not accessible by the new role
-    const currentMenu = visibleMenuItems.find(m => location.pathname.startsWith(m.path.replace("/index", "")));
+    const matchesPath = (menuPath?: string) =>
+      !!menuPath && location.pathname.startsWith(menuPath.replace("/index", ""));
+    const currentMenu = visibleMenuItems.find((menu) => {
+      if (matchesPath(menu.path)) return true;
+      const children = "children" in menu ? menu.children : undefined;
+      return !!children?.some((child) => matchesPath(child.path));
+    });
     if (currentMenu && !currentMenu.roles.includes(newRole)) {
       navigate("/task-fill-report/departments/index");
     } else if (location.pathname === "/task-management/task-list/index" && newRole !== "ADMIN") {

@@ -6,7 +6,7 @@ import { Pagination } from "@/src/components/ui/Pagination";
 import { Select } from "@/src/components/ui/Select";
 import { toast } from "@/src/components/ui/Toast";
 import { mockApi, Task, ReviewTemplate } from "@/src/lib/mockData";
-import { downloadZipWithExcel } from "@/src/lib/exportUtils";
+import { downloadZipWithExcel, exportExcelTemplate } from "@/src/lib/exportUtils";
 import { TASK_STATUS, DEPARTMENTS } from "@/src/lib/constants";
 import { Search, Plus, MoreVertical, Settings, Filter, Download, Trash2, XCircle, FileSpreadsheet } from "lucide-react";
 import { Link } from "react-router-dom";
@@ -362,25 +362,15 @@ export function TaskList() {
       toast("请填写带*号的必填项", "error");
       return;
     }
-    let tasks = JSON.parse(localStorage.getItem("tasks_v24") || "[]");
-    if (!tasks || tasks.length === 0) { tasks = mockApi.getTasks(1, 100).data; } // Load defaults if empty
-    
-    const newTask: Task = {
-      id: "T" + Date.now(),
+    mockApi.createTask({
       name: newTaskForm.name,
-      year: new Date().getFullYear().toString(),
-      departmentId: Number(newTaskForm.departmentId) as any,
+      dueDate: newTaskForm.dueDate,
       templateId: newTaskForm.templateId,
       templateName: tpl ? tpl.name : "",
-      status: "CREATE",
+      departmentId: Number(newTaskForm.departmentId) as Task["departmentId"],
+      belongingMonth: newTaskForm.belongingMonth,
       creator: "当前用户",
-      createTime: new Date().toISOString().slice(0, 16).replace("T", " "),
-      updateTime: new Date().toISOString().slice(0, 16).replace("T", " "),
-      dueDate: newTaskForm.dueDate,
-      belongingMonth: newTaskForm.belongingMonth
-    };
-    tasks.push(newTask);
-    localStorage.setItem("tasks_v24", JSON.stringify(tasks));
+    });
     setIsNewTaskModalOpen(false);
     toast("新建任务成功", "success");
     setNewTaskForm({ name: "", dueDate: "", templateId: "", departmentId: "1", desc: "", belongingMonth: "" });
@@ -468,13 +458,54 @@ export function TaskList() {
     fetchData();
   };
 
+  const handleDeleteTasks = () => {
+    if (selectedIds.length === 0) return;
+    selectedIds.forEach((id) => mockApi.deleteTask(id));
+    setIsMoreOpen(false);
+    setSelectedIds([]);
+    toast(`已删除 ${selectedIds.length} 个任务`, "success");
+    fetchData();
+  };
+
+  const handleDownloadTemplates = () => {
+    const selectedTasks = data.filter((task) => selectedIds.includes(task.id));
+    if (selectedTasks.length === 0) {
+      toast("请先选择任务", "error");
+      return;
+    }
+    const templatesById = new Map(mockApi.getTemplates().map((template) => [template.id, template]));
+    const pending: { headers: string[]; filename: string }[] = [];
+    const exported = new Set<string>();
+    selectedTasks.forEach((task) => {
+      const template = templatesById.get(task.templateId);
+      if (!template || exported.has(template.id)) return;
+      const headers = (template.fields || []).map((field) => field.displayName || field.comment || field.name);
+      if (headers.length === 0) return;
+      exported.add(template.id);
+      pending.push({
+        headers,
+        filename: `${template.name || task.name}_导入模板.xlsx`,
+      });
+    });
+    setIsMoreOpen(false);
+    if (pending.length === 0) {
+      toast("未找到可导出的模板字段", "error");
+      return;
+    }
+    pending.forEach((item, index) => {
+      window.setTimeout(() => exportExcelTemplate(item.headers, item.filename), index * 300);
+    });
+    toast(pending.length > 1 ? `已开始下载 ${pending.length} 个模板` : "模板已开始下载", "success");
+  };
+
   const handleEndTask = () => {
     if(!activeTask) return;
-    let tasks = JSON.parse(localStorage.getItem("tasks_v24") || "[]");
-    const t = tasks.find((t: Task) => t.id === activeTask.id);
-    if(t) t.status = "END";
-    localStorage.setItem("tasks_v24", JSON.stringify(tasks));
+    const ended = mockApi.endTask(activeTask.id);
     setIsEndTaskModalOpen(false);
+    if (!ended) {
+      toast("结束任务失败，未找到对应任务", "error");
+      return;
+    }
     toast("任务已结束", "success");
     fetchData();
   };
@@ -532,10 +563,10 @@ export function TaskList() {
                 <>
                   <div className="fixed inset-0 z-10" onClick={() => setIsMoreOpen(false)} />
                   <div className="absolute right-0 top-10 w-40 bg-white rounded-lg shadow-xl border border-slate-100 py-1 z-20 animate-in zoom-in-95 duration-100 flex flex-col">
-                    <button className="flex items-center px-4 py-2.5 text-sm text-red-600 hover:bg-red-50 text-left transition-colors" onClick={() => { setIsMoreOpen(false); toast(`确认删除所选的 ${selectedIds.length} 个任务？`, "error"); }}>
+                    <button className="flex items-center px-4 py-2.5 text-sm text-red-600 hover:bg-red-50 text-left transition-colors" onClick={handleDeleteTasks}>
                       <Trash2 className="w-4 h-4 mr-2" /> 删除任务
                     </button>
-                    <button className="flex items-center px-4 py-2.5 text-sm text-slate-700 hover:bg-slate-50 text-left transition-colors" onClick={() => { setIsMoreOpen(false); toast("正在生成模板并下载...", "success"); }}>
+                    <button className="flex items-center px-4 py-2.5 text-sm text-slate-700 hover:bg-slate-50 text-left transition-colors" onClick={handleDownloadTemplates}>
                       <Download className="w-4 h-4 mr-2" /> 模板下载
                     </button>
                     <button className="flex items-center px-4 py-2.5 text-sm text-slate-700 hover:bg-slate-50 text-left transition-colors" onClick={() => { setIsMoreOpen(false); setSelectedIds([]); }}>

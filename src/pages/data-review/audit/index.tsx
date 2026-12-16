@@ -153,56 +153,18 @@ export function Audit() {
   };
 
   const checkAndCompleteTaskStatus = (tId: string, dId?: string | null) => {
-    let tasksList = JSON.parse(localStorage.getItem("tasks_v24") || "null") as Task[];
-    if (!tasksList) return;
-    
-    const deptRef = dId && dId !== "all" ? parseInt(dId) : null;
-    const deptName = deptRef ? DEPARTMENTS[deptRef as keyof typeof DEPARTMENTS] : null;
-    
-    const subtask = deptRef ? tasksList.find(t => t.parentId === tId && t.departmentId === deptRef) : null;
-    
-    // Fetch all detail records under the parent task from database
-    const allDetails = mockApi.getTaskDetailRecords(tId, false);
-    
-    // Check subtask
-    if (subtask && deptName) {
-      const subtaskDetails = allDetails.filter(r => r.data.DISPATCH_DEPT === deptName || r.data.DISPATCH_DEPT === deptName + "专管员");
-      const subtaskAllAudited = subtaskDetails.every(r => r.auditStatus === 1 || r.auditStatus === 9);
-      if (subtaskAllAudited && subtaskDetails.length > 0) {
-        const idx = tasksList.findIndex(t => t.id === subtask.id);
-        if (idx > -1) {
-          tasksList[idx].status = "COMPLETE";
-          tasksList[idx].updateTime = new Date().toLocaleString();
-        }
-      }
-    }
-    
-    // Check parent task
-    const allAudited = allDetails.every(r => r.auditStatus === 1 || r.auditStatus === 9);
-    if (allAudited && allDetails.length > 0) {
-      const parentIdx = tasksList.findIndex(t => t.id === tId);
-      if (parentIdx > -1) {
-        tasksList[parentIdx].status = "COMPLETE";
-        tasksList[parentIdx].updateTime = new Date().toLocaleString();
-      }
-      
-      // Also update any sibling subtasks belonging to this parent
-      tasksList.forEach((t, i) => {
-        if (t.parentId === tId) {
-          tasksList[i].status = "COMPLETE";
-          tasksList[i].updateTime = new Date().toLocaleString();
-        }
-      });
-    }
-    
-    localStorage.setItem("tasks_v24", JSON.stringify(tasksList));
+    mockApi.syncTaskStatus(tId, dId);
   };
 
   const handleConfirmAudit = () => {
     if (!activeRecord) return;
     
-    // Check if same or changed
-    const origConfirm = activeRecord.data.IS_APPEAL === "否" ? "NO_APPEAL" : (activeRecord.data.IS_APPEAL === "是" ? "APPEAL" : "");
+    const normalizeAppeal = (value: unknown): "APPEAL" | "NO_APPEAL" | "" => {
+      if (value === "申诉" || value === "是") return "APPEAL";
+      if (value === "不申诉" || value === "否") return "NO_APPEAL";
+      return "";
+    };
+    const origConfirm = normalizeAppeal(activeRecord.data.IS_APPEAL);
     const origOpinion = activeRecord.data.APPEAL_REASON || "";
     const origEvidence = Array.isArray(activeRecord.evidence) 
       ? activeRecord.evidence 
@@ -216,8 +178,8 @@ export function Audit() {
       origEvidence.length === auditForm.evidence.length &&
       origEvidence.every((val, i) => val === auditForm.evidence[i]);
       
-    let newFillStatus = "APPROVED"; // 审核通过
-    let newAuditStatus = 1; // 审批通过
+    const newAuditStatus = isSame ? 1 : 9;
+    const newFillStatus = isSame ? 2 : 6;
     
     const updatedRecord = {
       ...activeRecord,
@@ -238,8 +200,8 @@ export function Audit() {
     
     toast(
       isSame 
-        ? `审核完成！内容未修改，已标记为“审核通过”` 
-        : `审核完成！由于内容已被修改，已标记为“已驳回”`, 
+        ? "审核完成，内容未修改，已标记为「审核通过」" 
+        : "审核完成，内容已修改并标记为「审核变更」", 
       "success"
     );
     
@@ -256,11 +218,12 @@ export function Audit() {
 
   const handleConfirmChange = (val: "APPEAL" | "NO_APPEAL") => {
     if (val === "NO_APPEAL") {
-      setAuditForm({
+      setAuditForm(prev => ({
+        ...prev,
         confirm: "NO_APPEAL",
         opinion: "",
-        evidence: []
-      });
+        evidence: [],
+      }));
     } else {
       setAuditForm(prev => ({
         ...prev,
@@ -663,11 +626,7 @@ export function Audit() {
         title={
           <div className="flex items-center gap-2">
             <span>数据审核</span>
-            {activeRecord && (
-              <Badge status={activeRecord.auditStatus === 1 ? "success" : activeRecord.auditStatus === 2 ? "error" : "warning"}>
-                {activeRecord.auditStatus === 1 ? "审核通过" : activeRecord.auditStatus === 2 ? "已驳回" : "待审核"}
-              </Badge>
-            )}
+            {activeRecord && getStatusBadge(activeRecord)}
           </div>
         }
         size="xl"
