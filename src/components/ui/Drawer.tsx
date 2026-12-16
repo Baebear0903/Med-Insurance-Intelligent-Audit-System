@@ -15,6 +15,7 @@ export interface DrawerProps {
   className?: string;
   allowMaximize?: boolean;
   extra?: React.ReactNode;
+  bodyClassName?: string;
 }
 
 export function Drawer({
@@ -27,7 +28,8 @@ export function Drawer({
   placement = 'right',
   className,
   allowMaximize = true,
-  extra
+  extra,
+  bodyClassName,
 }: DrawerProps) {
   const overlayRef = useRef<HTMLDivElement>(null);
   const [isMaximized, setIsMaximized] = useState(false);
@@ -124,7 +126,7 @@ export function Drawer({
             </div>
           </div>
         )}
-        <div className="flex-1 overflow-y-auto">
+        <div className={cn("flex-1 min-h-0", bodyClassName ?? "overflow-y-auto")}>
           {children}
         </div>
       </div>

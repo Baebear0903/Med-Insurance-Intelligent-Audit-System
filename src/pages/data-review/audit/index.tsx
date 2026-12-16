@@ -1,7 +1,8 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { ArrowLeft, Search, CheckCircle2, Info, Filter, Settings, FileText, X, Image as ImageIcon, Upload } from "lucide-react";
 import { ColumnSettingsModal, ColumnItem } from "@/src/components/ColumnSettingsModal";
-import { AiReasoningCard } from "@/src/components/AiReasoningCard";
+import { AiDrawerActions, AiSplitBody, hasAiPanelContent } from "@/src/components/AiAnalysisPanel";
+import { canTriggerSingleAiFill, findMedicalDocument, listRecordEvidence } from "@/src/lib/aiAnalysisMock";
 import { useSearchParams, useNavigate } from "react-router-dom";
 import { Button } from "@/src/components/ui/Button";
 import { Table } from "@/src/components/ui/Table";
@@ -40,6 +41,10 @@ export function Audit() {
 
   // Modal states
   const [auditModal, setAuditModal] = useState(false);
+  const [auditReadOnly, setAuditReadOnly] = useState(false);
+  const [aiPanelOpen, setAiPanelOpen] = useState(false);
+  const [aiFilling, setAiFilling] = useState(false);
+  const auditOpenRef = useRef(false);
   const [batchAuditModal, setBatchAuditModal] = useState(false);
   const [rejectModal, setRejectModal] = useState(false);
   const [rejectOpinion, setRejectOpinion] = useState("");
@@ -132,7 +137,7 @@ export function Audit() {
 文件名: ${fileName}
 文件大小: 1.2 MB
 预览状态: 加载成功 (已核验)
-归属患者: ${activeRecord?.data?.PATIENT_NAME || "张三"}
+归属患者: ${activeRecord?.data?.PATIENT_NAME || "张某"}
 住院号/登记号: ${activeRecord?.data?.HOSPITAL_NO || "ZY1002"}
 经办/病区: ${activeRecord?.data?.DISPATCH_DEPT || "专管科室"}
 对应项目: ${activeRecord?.data?.PROJECT_NAME || "关联诊疗项目"}
@@ -144,7 +149,8 @@ export function Audit() {
 该报告/申诉件已完成系统核验，文件底层编码无损。
 此文档作为对医保检查结果的正式申诉说明凭证。
 
-此文件可用于配合完成本次【${task?.name || "医保数据排查"}】的审核流转。 
+此文件可用于配合完成本次【${task?.name || "医保数据排查"}】的审核流转。
+${findMedicalDocument(activeRecord?.aiAnalysis, fileName)?.docContent || ""}
 
 [医保智能平台] 技术支持
 =========================================`;
@@ -158,24 +164,72 @@ export function Audit() {
     mockApi.syncTaskStatus(tId, dId);
   };
 
+  const formFromRecord = (record: any) => {
+    const data = record?.data || {};
+    return {
+      confirm: (data.IS_APPEAL === "不申诉" || data.IS_APPEAL === "否") ? "NO_APPEAL" as const : ((data.IS_APPEAL === "申诉" || data.IS_APPEAL === "是") ? "APPEAL" as const : "" as const),
+      opinion: data.APPEAL_REASON || "",
+      evidence: listRecordEvidence(record),
+      remark: data.APPEAL_REMARK || "",
+    };
+  };
+
   const openAudit = (record: any) => {
-    if (task?.status === "END") {
-      toast("任务已结束，不能审核", "error");
-      return;
-    }
-    if (record.fillStatus === 3 || record.fillStatus === 4) {
+    const ended = task?.status === "END";
+    if (!ended && (record.fillStatus === 3 || record.fillStatus === 4)) {
       toast("该明细已锁定，不能再审", "error");
       return;
     }
+    auditOpenRef.current = true;
+    setAuditReadOnly(ended);
+    setAiFilling(false);
+    setAiPanelOpen(hasAiPanelContent(record.aiAnalysis));
     setActiveRecord(record);
     setAuditBaseline(captureSnapshot(record));
-    setAuditForm({
-      confirm: (record.data.IS_APPEAL === "不申诉" || record.data.IS_APPEAL === "否") ? "NO_APPEAL" : ((record.data.IS_APPEAL === "申诉" || record.data.IS_APPEAL === "是") ? "APPEAL" : ""),
-      opinion: record.data.APPEAL_REASON || "",
-      evidence: (record.data.IS_APPEAL === "申诉" || record.data.IS_APPEAL === "是") ? (Array.isArray(record.evidence) ? [...record.evidence] : (record.data.APPEAL_ATTACHMENT ? record.data.APPEAL_ATTACHMENT.split(", ") : [])) : [],
-      remark: record.data.APPEAL_REMARK || ""
-    });
+    setAuditForm(formFromRecord(record));
     setAuditModal(true);
+  };
+
+  const closeAudit = () => {
+    auditOpenRef.current = false;
+    setAiFilling(false);
+    setAuditModal(false);
+  };
+
+  const handleSingleAiFill = async () => {
+    if (!task || !activeRecord || !taskId || aiFilling) return;
+    if (!canTriggerSingleAiFill(role, task.status)) return;
+    const recordId = activeRecord.id;
+    const before = activeRecord;
+    const dirty = auditForm.opinion !== (before.data?.APPEAL_REASON || "")
+      || auditForm.remark !== (before.data?.APPEAL_REMARK || "")
+      || (auditForm.confirm === "APPEAL" ? "申诉" : auditForm.confirm === "NO_APPEAL" ? "不申诉" : "") !== (before.data?.IS_APPEAL || "");
+    setAiPanelOpen(true);
+    setAiFilling(true);
+    await new Promise((resolve) => setTimeout(resolve, 650));
+    const result = mockApi.runSingleAiFill(taskId, recordId);
+    if (!auditOpenRef.current) return;
+    setAiFilling(false);
+    if (!result.ok || !result.record) {
+      toast(result.reason || "AI 填报失败", "error");
+      return;
+    }
+    setActiveRecord(result.record);
+    setRecords((prev) => prev.map((item) => item.id === result.record.id ? result.record : item));
+    if (result.draftApplied && !dirty) {
+      setAuditForm(formFromRecord(result.record));
+      setAuditBaseline(captureSnapshot(result.record));
+    } else {
+      const names = listRecordEvidence(result.record);
+      setAuditForm((prev) => {
+        const evidence = [...prev.evidence];
+        names.forEach((name) => {
+          if (!evidence.includes(name)) evidence.push(name);
+        });
+        return { ...prev, evidence };
+      });
+    }
+    toast(result.record.aiAnalysis?.status === "error" ? "AI 分析失败，可再次点击 AI 填报重试" : "AI 填报完成", result.record.aiAnalysis?.status === "error" ? "error" : "success");
   };
 
   const handleConfirmAudit = () => {
@@ -192,7 +246,7 @@ export function Audit() {
     }
     const outcome = result.record?.fillStatus;
     toast(outcome === 3 ? "审核完成，内容未修改，已标记为「审核通过」" : "审核完成，已标记为「审核变更」", "success");
-    setAuditModal(false);
+    closeAudit();
     fetchData();
     checkAndCompleteTaskStatus(taskId, deptId);
   };
@@ -272,11 +326,11 @@ export function Audit() {
         <Button 
           variant="ghost" 
           size="sm" 
-          disabled={task?.status === "END" || r.fillStatus === 3 || r.fillStatus === 4}
+          disabled={task?.status !== "END" && (r.fillStatus === 3 || r.fillStatus === 4)}
           onClick={() => openAudit(r)}
           className="text-blue-600 font-medium px-2"
         >
-          审核
+          {task?.status === "END" ? "查看" : "审核"}
         </Button>
         <Button
           variant="ghost"
@@ -567,18 +621,41 @@ export function Audit() {
 
       <Drawer
         isOpen={auditModal}
-        onClose={() => setAuditModal(false)}
+        onClose={closeAudit}
         title={
           <div className="flex items-center gap-2">
-            <span>数据审核</span>
+            <span>{auditReadOnly ? "查看审核详情" : "数据审核"}</span>
             {activeRecord && getStatusBadge(activeRecord)}
           </div>
         }
-        size="xl"
+        size={aiPanelOpen ? undefined : "xl"}
+        width={aiPanelOpen ? "w-[1180px] max-w-[96vw]" : undefined}
         placement="right"
+        bodyClassName="overflow-hidden flex flex-col"
+        extra={activeRecord ? (
+          <AiDrawerActions
+            showFill={role === "SYSTEM_ADMIN" || role === "INSURANCE_ADMIN"}
+            fillDisabled={!canTriggerSingleAiFill(role, task?.status || "END")}
+            fillDisabledReason={task?.status === "END" ? "任务已结束，不能 AI 填报" : undefined}
+            filling={aiFilling}
+            expanded={aiPanelOpen}
+            onFill={handleSingleAiFill}
+            onToggle={() => setAiPanelOpen((open) => !open)}
+            toggleNoun="分析"
+          />
+        ) : null}
       >
-        <div className="flex flex-col h-full bg-white">
-          <div className="flex-1 overflow-y-auto px-6 py-6 space-y-6">
+        <AiSplitBody
+          expanded={aiPanelOpen}
+          analysis={activeRecord?.aiAnalysis}
+          loading={aiFilling}
+          idleHint="暂无 AI 分析结果。点击右上角「AI 填报」后，将在此展示五段分析。"
+          onPreviewFile={(fileName, content) => {
+            const blob = new Blob([`${fileName}\n\n${content}`], { type: "text/plain;charset=utf-8" });
+            window.open(URL.createObjectURL(blob), "_blank");
+          }}
+          left={
+          <div className="space-y-6 px-6 py-6">
             {activeRecord && (
               <div className="bg-slate-50/80 p-5 rounded-xl border border-slate-200/80 space-y-4">
                 <div className="flex items-center justify-between border-b border-slate-200/80 pb-3">
@@ -636,6 +713,8 @@ export function Audit() {
                 </label>
                 <div className="flex gap-4 max-w-md">
                   <button 
+                    type="button"
+                    disabled={auditReadOnly}
                     onClick={() => handleConfirmChange("APPEAL")}
                     className={cn(
                       "flex-1 py-2.5 px-4 rounded-lg border transition-all flex items-center justify-center gap-2 font-medium text-sm",
@@ -648,6 +727,8 @@ export function Audit() {
                     <span>申诉</span>
                   </button>
                   <button 
+                    type="button"
+                    disabled={auditReadOnly}
                     onClick={() => handleConfirmChange("NO_APPEAL")}
                     className={cn(
                       "flex-1 py-2.5 px-4 rounded-lg border transition-all flex items-center justify-center gap-2 font-medium text-sm",
@@ -667,7 +748,8 @@ export function Audit() {
                   申诉原因 {auditForm.confirm === "APPEAL" && <span className="text-rose-500">*</span>}
                 </label>
                 <textarea 
-                  className="w-full h-28 px-4 py-2.5 bg-slate-50/60 border border-slate-200 rounded-lg text-sm focus:ring-2 focus:ring-blue-500/20 focus:outline-none focus:border-blue-500 transition-all placeholder:text-slate-300 resize-none text-slate-700"
+                  disabled={auditReadOnly}
+                  className="w-full h-28 px-4 py-2.5 bg-slate-50/60 border border-slate-200 rounded-lg text-sm focus:ring-2 focus:ring-blue-500/20 focus:outline-none focus:border-blue-500 transition-all placeholder:text-slate-300 resize-none text-slate-700 disabled:opacity-70"
                   placeholder={auditForm.confirm === "APPEAL" ? "请详细叙述申诉理由与依据..." : "可选填申诉或不申诉说明..."}
                   value={auditForm.opinion}
                   onChange={(e) => setAuditForm({...auditForm, opinion: e.target.value})}
@@ -705,7 +787,9 @@ export function Audit() {
                             <span className="text-[11px] text-slate-400 font-medium">1.2 MB • 点击预览</span>
                           </div>
                         </div>
+                        {!auditReadOnly && (
                         <button 
+                          type="button"
                           onClick={(e) => {
                             e.stopPropagation();
                             setAuditForm({...auditForm, evidence: auditForm.evidence.filter((_, idx) => idx !== i)});
@@ -714,12 +798,13 @@ export function Audit() {
                         >
                           <X className="w-4 h-4" />
                         </button>
+                        )}
                       </div>
                     );
                   })}
                 </div>
 
-                {auditForm.confirm === "APPEAL" && auditForm.evidence.length < 5 && (
+                {!auditReadOnly && auditForm.confirm === "APPEAL" && auditForm.evidence.length < 5 && (
                   <button 
                     onClick={() => {
                       const patientName = activeRecord?.data.PATIENT_NAME || "张三";
@@ -746,7 +831,8 @@ export function Audit() {
                   申诉备注
                 </label>
                 <textarea 
-                  className="w-full h-24 px-4 py-2.5 bg-slate-50/60 border border-slate-200 rounded-lg text-sm focus:ring-2 focus:ring-blue-500/20 focus:outline-none focus:border-blue-500 transition-all placeholder:text-slate-300 resize-none text-slate-700"
+                  disabled={auditReadOnly}
+                  className="w-full h-24 px-4 py-2.5 bg-slate-50/60 border border-slate-200 rounded-lg text-sm focus:ring-2 focus:ring-blue-500/20 focus:outline-none focus:border-blue-500 transition-all placeholder:text-slate-300 resize-none text-slate-700 disabled:opacity-70"
                   placeholder="可在此补充或修改申诉备注说明..."
                   value={auditForm.remark}
                   onChange={(e) => setAuditForm({...auditForm, remark: e.target.value})}
@@ -754,21 +840,17 @@ export function Audit() {
               </div>
             </div>
 
-            {/* AI智能填报依据 - 仅当有AI填报结论时展示，同屏展示参考依据、思维链路、推理结论 */}
-            {activeRecord && (activeRecord.fillStatus === 1 || activeRecord.isAiFilled || (activeRecord.aiResult && Object.keys(activeRecord.aiResult).length > 0)) && (
-              <AiReasoningCard
-                record={activeRecord}
-                defaultExpanded={true}
-                onPreviewFile={(file) => handlePreviewFile(file)}
-              />
+          </div>
+          }
+          footer={
+          <div className="flex justify-end gap-3 px-6 py-4 border-t border-slate-100 bg-slate-50 shrink-0">
+            <Button variant="ghost" onClick={closeAudit} className="px-6">{auditReadOnly ? "关闭" : "取消"}</Button>
+            {!auditReadOnly && (
+              <Button variant="primary" onClick={handleConfirmAudit} className="bg-blue-600 hover:bg-blue-700 shadow-sm px-8 border-0 text-white">确定</Button>
             )}
           </div>
-
-          <div className="flex justify-end gap-3 px-6 py-4 border-t border-slate-100 bg-slate-50 shrink-0">
-            <Button variant="ghost" onClick={() => setAuditModal(false)} className="px-6">取消</Button>
-            <Button variant="primary" onClick={handleConfirmAudit} className="bg-blue-600 hover:bg-blue-700 shadow-sm px-8 border-0 text-white">确定</Button>
-          </div>
-        </div>
+          }
+        />
       </Drawer>
 
       <Modal 

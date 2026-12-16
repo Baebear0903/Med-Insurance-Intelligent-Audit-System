@@ -43,9 +43,10 @@
 
 | 存储模块 | 源码位置 | 当前 Key（含遗留分裂风险） | 备注 |
 | :--- | :--- | :--- | :--- |
-| 全局演示版本重置 | `src/lib/mockData.ts` | `STORAGE_KEYS.MOCK_DATA_VERSION`（`mock_data_version` = `"v35"`） | 版本变更时执行 `localStorage.clear()` 重种种子 |
+| 全局演示版本重置 | `src/lib/mockData.ts` | `STORAGE_KEYS.MOCK_DATA_VERSION`（`mock_data_version` = `"v36"`） | 版本变更时执行 `localStorage.clear()` 重种种子 |
 | V1.1 状态机 | `src/lib/auditStateMachine.ts` | 无独立存储键 | 明细 7 态、科室子任务 5 态、主任务 5 态及直审/提交/撤回/切科纯函数 |
 | 状态机校验 | `scripts/verify-v11-state-machine.ts` | 无 | `npx tsx scripts/verify-v11-state-machine.ts` |
+| AI 分析 V2.0 | `src/lib/aiAnalysisMock.ts` | 无独立键，结果写在任务明细 `aiAnalysis` | `npx tsx scripts/verify-m3-ai-panel.ts` |
 | 主/子任务列表 | `src/lib/mockData.ts` | `STORAGE_KEYS.TASKS`（`tasks_v27`） | 页面通过 `mockApi.createTask` / `endTask` / `deleteTask` / `syncTaskStatus` 读写，禁止裸读 `localStorage` |
 | 任务明细 | `src/lib/mockData.ts` | `STORAGE_KEYS.taskDetails(taskId)`（`task_records_v26_${taskId}`） | 统一收口通过 `mockApi` 读写 |
 | 模板与汇报记录 | `src/lib/mockData.ts` | `STORAGE_KEYS.TEMPLATES`（`templates_v26`）、`STORAGE_KEYS.RECORDS`（`records_v26`） | 已收口至 `STORAGE_KEYS` |
@@ -67,13 +68,14 @@
 | `Button` | `src/components/ui/Button.tsx` | `variant`: `primary \| secondary \| outline \| ghost \| danger \| link`；`size`: `sm \| md \| lg` |
 | `Badge` | `src/components/ui/Badge.tsx` | `status`: `success \| warning \| error \| info \| default`；`variant`: `soft`（带圆点）`\| solid \| outline` |
 | `Table` | `src/components/ui/Table.tsx` | `columns`, `data`, `rowKey`, `selectable`, `selectedRowKeys`, `onSelectChange`, `stickyHeader`, `onRowClick` |
-| `Drawer` | `src/components/ui/Drawer.tsx` | `isOpen`, `onClose`, `title`, `size` (`sm\|md\|lg\|xl\|2xl\|full`), `width`, `allowMaximize`, `extra` |
+| `Drawer` | `src/components/ui/Drawer.tsx` | `isOpen`, `onClose`, `title`, `size` (`sm\|md\|lg\|xl\|2xl\|full`), `width`, `allowMaximize`, `extra`, `bodyClassName` |
 | `Modal` | `src/components/ui/Modal.tsx` | `isOpen`, `onClose`, `title`, `footer`, `width` (`max-w-lg` 等), `zIndex` |
 | `Select` | `src/components/ui/Select.tsx` | `options`, `value`, `onChange`, `multiple`, `allowClear`, `disabled`, `size` |
 | `Pagination` | `src/components/ui/Pagination.tsx` | `current`, `total`, `pageSize`, `showSizeChanger`, `showTotal`, `onPageSizeChange`, `onChange` |
 | `Toast` | `src/components/ui/Toast.tsx` | `toast.success / error / warning / info / loading / dismiss` |
 | `ColumnSettingsModal` | `src/components/ColumnSettingsModal.tsx` | 回调名为 **`onConfirm`**（扣减明细页已改为 `onConfirm`） |
-| `AiReasoningCard` | `src/components/AiReasoningCard.tsx` | M3 升级为右侧 AI 分析 5 段结构面板（独立支持折叠/展开与文书双视图） |
+| `AiAnalysisPanel` | `src/components/AiAnalysisPanel.tsx` | V2.0 右侧 5 段 AI 分析面板；证据点在病历文书与查询结果之间切换 |
+| `AiReasoningCard` | `src/components/AiReasoningCard.tsx` | 兼容薄封装，转调 `AiAnalysisPanel` |
 
 ---
 
@@ -141,6 +143,8 @@ export interface AiAnalysisResult {
   }>;
 }
 ```
+
+实现位于 `src/lib/aiAnalysisMock.ts`（类型、脱敏示例、附件汇总与单条触发辅助函数）和 `src/components/AiAnalysisPanel.tsx`。单条触发由 `mockApi.runSingleAiFill` 写入明细；校验脚本为 `scripts/verify-m3-ai-panel.ts`。演示种子版本为 `v36`。
 
 ### 4.3 医保规则库数据结构（M4）
 

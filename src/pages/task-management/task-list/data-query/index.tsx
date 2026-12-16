@@ -8,7 +8,6 @@ import {
   ChevronDown,
   Upload,
   FileText,
-  AlertCircle,
   AlertTriangle,
   FileSpreadsheet,
 } from "lucide-react";
@@ -32,7 +31,8 @@ import {
 import { detailStatusLabel, isManagementRole, workflowStatusLabel } from "@/src/lib/constants";
 import { downloadZipWithExcel } from "@/src/lib/exportUtils";
 import { ColumnSettingsModal, ColumnItem } from "@/src/components/ColumnSettingsModal";
-import { AiReasoningCard } from "@/src/components/AiReasoningCard";
+import { AiDrawerActions, AiSplitBody, hasAiPanelContent } from "@/src/components/AiAnalysisPanel";
+import { canTriggerSingleAiFill } from "@/src/lib/aiAnalysisMock";
 import { useUser } from "@/src/lib/userContext";
 import { useTaskParsing, setTaskParsing, incrementTaskRefreshClickCount } from "@/src/lib/taskParsingStore";
 
@@ -65,6 +65,22 @@ const MOCK_USERS = [
   }
 ];
 
+function flattenDetailRow(rec: any) {
+  return {
+    ...rec.data,
+    id: rec.id,
+    fillStatus: rec.fillStatus,
+    auditStatus: rec.auditStatus,
+    doNotIssue: rec.doNotIssue,
+    aiResult: rec.aiResult,
+    isAiFilled: rec.isAiFilled,
+    manuallyEdited: rec.manuallyEdited,
+    aiAnalysis: rec.aiAnalysis,
+    evidence: rec.evidence,
+    data: rec.data,
+  };
+}
+
 export default function DataQuery() {
   const { role } = useUser();
   const { isParsing } = useTaskParsing();
@@ -76,6 +92,9 @@ export default function DataQuery() {
   const [page, setPage] = useState(1);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [selectedRecord, setSelectedRecord] = useState<any>(null);
+  const [aiPanelOpen, setAiPanelOpen] = useState(false);
+  const [aiFilling, setAiFilling] = useState(false);
+  const openRecordIdRef = useRef<string | null>(null);
   const [showFilters, setShowFilters] = useState(false);
   const [searchValues, setSearchValues] = useState<Record<string, string>>({});
   const [appliedSearch, setAppliedSearch] = useState<Record<string, string>>({});
@@ -355,14 +374,7 @@ export default function DataQuery() {
         setTemplate(tpl);
       }
       const details = mockApi.getTaskDetailRecords(t.id);
-      const tableData = details.map((rec: any) => ({
-        ...rec.data,
-        id: rec.id,
-        fillStatus: rec.fillStatus,
-        doNotIssue: rec.doNotIssue,
-        aiResult: rec.aiResult,
-        isAiFilled: rec.isAiFilled,
-      }));
+      const tableData = details.map((rec: any) => flattenDetailRow(rec));
       tableData.sort((a: any, b: any) => {
         if (a.doNotIssue && !b.doNotIssue) return 1;
         if (!a.doNotIssue && b.doNotIssue) return -1;
@@ -432,6 +444,25 @@ export default function DataQuery() {
       window.removeEventListener("task_updated", handleUpdate);
     };
   }, [id]);
+
+  const handleSingleAiFill = async () => {
+    if (!task || !selectedRecord || aiFilling) return;
+    if (!canTriggerSingleAiFill(role, task.status)) return;
+    const recordId = selectedRecord.id;
+    openRecordIdRef.current = recordId;
+    setAiPanelOpen(true);
+    setAiFilling(true);
+    await new Promise((resolve) => setTimeout(resolve, 650));
+    const result = mockApi.runSingleAiFill(task.id, recordId);
+    if (openRecordIdRef.current !== recordId) return;
+    setAiFilling(false);
+    if (!result.ok || !result.record) {
+      toast(result.reason || "AI 填报失败", "error");
+      return;
+    }
+    setSelectedRecord(flattenDetailRow(result.record));
+    toast(result.record.aiAnalysis?.status === "error" ? "AI 分析失败，可再次点击 AI 填报重试" : "AI 填报完成", result.record.aiAnalysis?.status === "error" ? "error" : "success");
+  };
 
   const handleRestartAIFill = () => {
     if (task) {
@@ -617,6 +648,9 @@ export default function DataQuery() {
           size="sm" 
           onClick={(e) => {
             e.stopPropagation();
+            openRecordIdRef.current = r.id;
+            setAiFilling(false);
+            setAiPanelOpen(hasAiPanelContent(r.aiAnalysis));
             setSelectedRecord(r);
           }}
           className="text-blue-600 hover:text-blue-700 font-medium px-2"
@@ -1263,13 +1297,37 @@ export default function DataQuery() {
         
         <Drawer
           isOpen={!!selectedRecord}
-          onClose={() => setSelectedRecord(null)}
+          onClose={() => {
+            openRecordIdRef.current = null;
+            setAiFilling(false);
+            setSelectedRecord(null);
+          }}
           title="查看数据详情"
-          size="xl"
+          size={aiPanelOpen ? undefined : "xl"}
+          width={aiPanelOpen ? "w-[1180px] max-w-[96vw]" : undefined}
           placement="right"
+          bodyClassName="overflow-hidden flex flex-col"
+          extra={selectedRecord ? (
+            <AiDrawerActions
+              showFill={role === "SYSTEM_ADMIN" || role === "INSURANCE_ADMIN"}
+              fillDisabled={!canTriggerSingleAiFill(role, task?.status || "END")}
+              fillDisabledReason={task?.status === "END" ? "任务已结束，不能 AI 填报" : undefined}
+              filling={aiFilling}
+              expanded={aiPanelOpen}
+              onFill={handleSingleAiFill}
+              onToggle={() => setAiPanelOpen((open) => !open)}
+              toggleNoun="分析"
+            />
+          ) : null}
         >
           {selectedRecord && template && (
-            <div className="p-6 space-y-6 bg-white h-full overflow-y-auto">
+            <AiSplitBody
+              expanded={aiPanelOpen}
+              analysis={selectedRecord.aiAnalysis}
+              loading={aiFilling}
+              idleHint="暂无 AI 分析结果。点击右上角「AI 填报」后，将在此展示五段分析。"
+              left={
+            <div className="space-y-6 bg-white p-6">
               {/* 预计下发情况 */}
               <section>
                 <div className="flex items-center justify-between mb-3 pb-2 border-b border-slate-100">
@@ -1345,73 +1403,9 @@ export default function DataQuery() {
                 </div>
               </section>
               
-              {/* AI填报结果与依据 - 仅当记录存在AI结论时显示 */}
-              {(selectedRecord.fillStatus === 1 || selectedRecord.isAiFilled || (selectedRecord.aiResult && Object.keys(selectedRecord.aiResult).length > 0)) && (
-                <section className="space-y-6">
-                  {/* AI填报结果 (4个标准反馈字段) */}
-                  <div>
-                    <div className="flex items-center justify-between mb-4 pb-2 border-b border-slate-100">
-                      <h4 className="text-sm font-semibold text-slate-800">AI填报结果</h4>
-                      <div className="flex items-center gap-2">
-                        <Badge status="success">AI已填报</Badge>
-                        {selectedRecord.doNotIssue && (
-                          <Badge status="default">标记不下发</Badge>
-                        )}
-                      </div>
-                    </div>
-                    
-                    {selectedRecord.doNotIssue && (
-                      <div className="mb-4 p-3 bg-amber-50 border border-amber-200 rounded-lg text-amber-700 text-sm flex items-start gap-2">
-                        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                        <span>该AI审核结果仅用于参考，不影响实际数据填报</span>
-                      </div>
-                    )}
-
-                    <div className="bg-blue-50/50 rounded-lg p-5 border border-blue-100">
-                      <div className="grid grid-cols-1 gap-y-5">
-                        {template.fields.filter(f => f.isFeedback && (isManagementRole(role) || !f.adminVisible)).map(f => {
-                          const val = selectedRecord?.aiResult?.[f.name] !== undefined ? selectedRecord?.aiResult?.[f.name] : selectedRecord?.[f.name];
-                          const isAttachment = f.name.includes("ATTACHMENT") || f.comment?.includes("附件");
-                          const hasValue = val !== undefined && val !== null && String(val).trim() !== "" && String(val).trim() !== "-";
-                          return (
-                            <div key={f.name} className="flex flex-col gap-1.5">
-                              <span className="text-xs font-medium text-slate-600">{f.displayName || f.comment || f.name}</span>
-                              {hasValue ? (
-                                isAttachment ? (
-                                  <a 
-                                    href={`/mock-files/${encodeURIComponent(String(val).replace(/[()]/g, "").trim())}`}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="text-sm font-medium text-blue-600 hover:underline break-all inline-flex items-center gap-1.5" 
-                                  >
-                                    <FileText className="w-4 h-4 text-blue-500 shrink-0" />
-                                    <span>{val}</span>
-                                  </a>
-                                ) : (
-                                  <span className="text-sm break-all text-slate-900 font-medium whitespace-pre-wrap">
-                                    {val}
-                                  </span>
-                                )
-                              ) : (
-                                <span className="text-sm break-all text-slate-400 font-normal">
-                                  -
-                                </span>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* AI智能填报依据 */}
-                  <AiReasoningCard
-                    record={selectedRecord}
-                    defaultExpanded={true}
-                  />
-                </section>
-              )}
             </div>
+              }
+            />
           )}
         </Drawer>
 

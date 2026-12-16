@@ -18,7 +18,8 @@ import {
   RefreshCw,
   FileSpreadsheet} from "lucide-react";
 import { ColumnSettingsModal, ColumnItem } from "@/src/components/ColumnSettingsModal";
-import { AiReasoningCard } from "@/src/components/AiReasoningCard";
+import { AiDrawerActions, AiSplitBody, hasAiPanelContent } from "@/src/components/AiAnalysisPanel";
+import { findMedicalDocument, listRecordEvidence } from "@/src/lib/aiAnalysisMock";
 import { Button } from "@/src/components/ui/Button";
 import { Table } from "@/src/components/ui/Table";
 import { Badge } from "@/src/components/ui/Badge";
@@ -71,6 +72,7 @@ export function FillReportDetail() {
 
   // Modals
   const [fillModal, setFillModal] = useState<{ show: boolean, record: any | null, isBatch: boolean, isViewOnly?: boolean }>({ show: false, record: null, isBatch: false, isViewOnly: false });
+  const [aiPanelOpen, setAiPanelOpen] = useState(false);
   const [assignModal, setAssignModal] = useState(false);
   const [deptModal, setDeptModal] = useState(false);
   const [confirmModal, setConfirmModal] = useState<{ show: boolean, type: string, title: string, content: string }>({ show: false, type: "", title: "", content: "" });
@@ -203,22 +205,24 @@ export function FillReportDetail() {
     fetchData();
   };
 
+  const previewEvidenceFile = (fileName: string, record?: any) => {
+    const doc = findMedicalDocument(record?.aiAnalysis, fileName);
+    const body = doc
+      ? `${doc.docTitle}\n${doc.fileName}\n\n${doc.docContent}`
+      : `文件名: ${fileName}\n\n脱敏演示附件，仅用于原型预览。`;
+    const blob = new Blob([body], { type: "text/plain;charset=utf-8" });
+    window.open(URL.createObjectURL(blob), "_blank");
+  };
+
   const handleRowFill = (record: any, viewOnly: boolean = false) => {
     const data = record?.data || {};
-    let evidence = [];
-    if (data.APPEAL_ATTACHMENT) {
-      if (typeof data.APPEAL_ATTACHMENT === 'string') {
-        evidence = data.APPEAL_ATTACHMENT.split(", ");
-      } else if (Array.isArray(data.APPEAL_ATTACHMENT)) {
-        evidence = data.APPEAL_ATTACHMENT;
-      }
-    }
     setFillForm({
       confirm: (data.IS_APPEAL === "不申诉" || data.IS_APPEAL === "否") ? "NO_APPEAL" : ((data.IS_APPEAL === "申诉" || data.IS_APPEAL === "是") ? "APPEAL" : ""),
       opinion: data.APPEAL_REASON || "",
-      evidence: evidence,
+      evidence: listRecordEvidence(record),
       remark: data.APPEAL_REMARK || ""
     });
+    setAiPanelOpen(hasAiPanelContent(record.aiAnalysis));
     setFillModal({ show: true, record, isBatch: false, isViewOnly: viewOnly });
   };
 
@@ -367,6 +371,7 @@ export function FillReportDetail() {
       evidence: [],
       remark: ""
     });
+    setAiPanelOpen(false);
     setFillModal({ show: true, record: null, isBatch: true });
   };
 
@@ -851,11 +856,31 @@ export function FillReportDetail() {
             )}
           </div>
         }
-        size="xl"
+        size={aiPanelOpen && !fillModal.isBatch ? undefined : "xl"}
+        width={aiPanelOpen && !fillModal.isBatch ? "w-[1180px] max-w-[96vw]" : undefined}
         placement="right"
+        bodyClassName="overflow-hidden flex flex-col"
+        extra={!fillModal.isBatch ? (
+          <AiDrawerActions
+            showFill={false}
+            fillDisabled
+            filling={false}
+            expanded={aiPanelOpen}
+            onToggle={() => setAiPanelOpen((open) => !open)}
+            toggleNoun="结果"
+          />
+        ) : null}
       >
-        <div className="flex flex-col h-full bg-white">
-          <div className="flex-1 overflow-y-auto px-6 py-6 space-y-6">
+        <AiSplitBody
+          expanded={aiPanelOpen && !fillModal.isBatch}
+          analysis={fillModal.record?.aiAnalysis}
+          idleHint="暂无 AI 分析结果。本页仅可查看，不能触发 AI 填报。"
+          onPreviewFile={(fileName, content) => {
+            const blob = new Blob([`${fileName}\n\n${content}`], { type: "text/plain;charset=utf-8" });
+            window.open(URL.createObjectURL(blob), "_blank");
+          }}
+          left={
+          <div className="space-y-6 px-6 py-6">
             {!fillModal.isBatch && fillModal.record && (
               <div className="bg-slate-50/80 p-5 rounded-xl border border-slate-200/80 space-y-4">
                 <div className="flex items-center justify-between border-b border-slate-200/80 pb-3">
@@ -969,7 +994,11 @@ export function FillReportDetail() {
                     
                     return (
                       <div key={i} className="flex items-center justify-between p-3 bg-slate-50 border border-slate-200/80 rounded-xl group transition-all hover:bg-white hover:border-blue-300 hover:shadow-sm">
-                        <div className="flex items-center gap-3 min-w-0">
+                        <div
+                          className="flex min-w-0 flex-1 cursor-pointer items-center gap-3"
+                          onClick={() => previewEvidenceFile(fileName, fillModal.record)}
+                          title="点击预览"
+                        >
                           <div className={cn(
                             "w-9 h-9 rounded-lg flex items-center justify-center shrink-0 shadow-sm",
                             isImg ? "bg-blue-50 text-blue-500" : 
@@ -979,13 +1008,17 @@ export function FillReportDetail() {
                             {isImg ? <ImageIcon className="w-4 h-4" /> : <FileText className="w-4 h-4" />}
                           </div>
                           <div className="flex flex-col min-w-0">
-                            <span className="text-xs font-bold text-slate-700 truncate" title={fileName}>{fileName}</span>
-                            <span className="text-[11px] text-slate-400 font-medium">1.2 MB</span>
+                            <span className="text-xs font-bold text-slate-700 truncate group-hover:text-blue-600 group-hover:underline" title={fileName}>{fileName}</span>
+                            <span className="text-[11px] text-slate-400 font-medium">1.2 MB • 点击预览</span>
                           </div>
                         </div>
                         {!isReadOnly && !fillModal.isViewOnly && (
                           <button 
-                            onClick={() => setFillForm({...fillForm, evidence: fillForm.evidence.filter((_, idx) => idx !== i)})}
+                            type="button"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              setFillForm({...fillForm, evidence: fillForm.evidence.filter((_, idx) => idx !== i)});
+                            }}
                             className="p-1 text-slate-400 hover:text-rose-500 hover:bg-rose-50 rounded-lg transition-all opacity-0 group-hover:opacity-100 ml-1"
                           >
                             <X className="w-4 h-4" />
@@ -1045,21 +1078,17 @@ export function FillReportDetail() {
               </div>
             </div>
 
-            {/* AI智能填报依据 - 仅当有AI填报结论时展示，同屏展示参考依据、思维链路、推理结论 */}
-            {!fillModal.isBatch && fillModal.record && (fillModal.record.fillStatus === 1 || fillModal.record.isAiFilled || (fillModal.record.aiResult && Object.keys(fillModal.record.aiResult).length > 0)) && (
-              <AiReasoningCard
-                record={fillModal.record}
-                defaultExpanded={true}
-              />
-            )}
           </div>
-          <div className="flex justify-end gap-3 px-6 py-4 border-t border-slate-100 bg-slate-50 shrink-0">
+          }
+          footer={
+          <div className="flex shrink-0 justify-end gap-3 border-t border-slate-100 bg-slate-50 px-6 py-4">
             <Button variant="ghost" onClick={() => setFillModal({ show: false, record: null, isBatch: false })} className="px-6">取消</Button>
             {!isReadOnly && !fillModal.isViewOnly && (
               <Button onClick={handleSaveFill} className="bg-blue-600 hover:bg-blue-700 shadow-sm px-8">确定</Button>
             )}
           </div>
-        </div>
+          }
+        />
       </Drawer>
 
       {/* Confirm Action Modal */}

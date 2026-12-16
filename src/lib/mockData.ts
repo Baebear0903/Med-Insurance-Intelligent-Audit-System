@@ -1,9 +1,18 @@
 import { DEPARTMENTS, Role, TaskWorkflowStatus } from "./constants";
 import { generateManualDeductionRecords } from "./manualDeductionHelper";
 import {
+  buildErrorAnalysis,
+  buildScenarioAnalysis,
+  collectAppealAttachments,
+  contextFromRecord,
+  mergeAiFillRecord,
+  resolveTriggeredAnalysis,
+  scenarioForRecord,
+  type AiDecision,
+} from "./aiAnalysisMock";
+import {
   BusinessSnapshot,
   DetailLike,
-  applyAiResult,
   auditDetail,
   canOverwriteByImport,
   deriveMainTaskStatus,
@@ -26,7 +35,7 @@ export const STORAGE_KEYS = {
   taskDetails: (taskId: string) => `task_records_v26_${taskId}`,
 } as const;
 
-const MOCK_DATA_VERSION = "v35";
+const MOCK_DATA_VERSION = "v36";
 
 if (typeof window !== 'undefined') {
   if (localStorage.getItem(STORAGE_KEYS.MOCK_DATA_VERSION) !== MOCK_DATA_VERSION) {
@@ -373,8 +382,26 @@ function generateDEDRecords(month: string, isAiCompleted: boolean = false) {
     return records;
 }
 
+function withSeedAi(record: any, scenario: AiDecision | "error", applyDraft: boolean) {
+    const analysis = scenario === "error"
+      ? buildErrorAnalysis()
+      : buildScenarioAnalysis(scenario, contextFromRecord(record));
+    if (!applyDraft) {
+      const evidence = scenario === "APPEAL"
+        ? collectAppealAttachments(analysis, Array.isArray(record.evidence) ? record.evidence : [])
+        : (record.evidence || []);
+      return { ...record, aiAnalysis: analysis, evidence };
+    }
+    return mergeAiFillRecord(record, analysis, false).record;
+}
+
 const ALL_MOCK_DETAILS: Record<string, any[]> = {
-    "task_records_T_2024_01_GZ": generateGZRecords("1", true).map((r, i) => i % 3 === 0 ? { ...r, fillStatus: 4, auditStatus: 4 } : { ...r, fillStatus: 3, auditStatus: 3 }).map((r, i) => i === 11 ? { ...r, doNotIssue: true } : r),
+    "task_records_T_2024_01_GZ": generateGZRecords("1", true).map((r, i) => i % 3 === 0 ? { ...r, fillStatus: 4, auditStatus: 4 } : { ...r, fillStatus: 3, auditStatus: 3 }).map((r, i) => i === 11 ? { ...r, doNotIssue: true } : r).map((r, i) => {
+      if (i === 0) return withSeedAi(r, "APPEAL", false);
+      if (i === 1) return withSeedAi(r, "NO_APPEAL", false);
+      if (i === 2) return withSeedAi(r, "UNABLE", false);
+      return r;
+    }),
     "task_records_T_2024_02_GZ": generateGZRecords("2", true).map((r, i) => i % 3 === 0 ? { ...r, fillStatus: 4, auditStatus: 4 } : { ...r, fillStatus: 3, auditStatus: 3 }).map((r, i) => i === 11 ? { ...r, doNotIssue: true } : r),
     "task_records_T_2024_03_GZ": generateGZRecords("3", true).map((r, i) => i % 3 === 0 ? { ...r, fillStatus: 4, auditStatus: 4 } : { ...r, fillStatus: 3, auditStatus: 3 }).map((r, i) => i === 11 ? { ...r, doNotIssue: true } : r),
     "task_records_T_2024_04_GZ": generateGZRecords("4", false).map((r, i) => {
@@ -421,7 +448,20 @@ const ALL_MOCK_DETAILS: Record<string, any[]> = {
       submitTime: "-",
       auditor: "-",
       auditTime: "-"
-    }).map((r, i) => i === 11 ? { ...r, doNotIssue: true } : r),
+    }).map((r, i) => i === 11 ? { ...r, doNotIssue: true } : r).map((r, i) => {
+      if (r.doNotIssue) return r;
+      if (r.manuallyEdited) {
+        if (i === 4) return withSeedAi(r, "NO_APPEAL", false);
+        if (i === 6) return withSeedAi(r, "UNABLE", false);
+        if (i === 8) return withSeedAi(r, "APPEAL", false);
+        return r;
+      }
+      if (i === 1) return withSeedAi(r, "APPEAL", true);
+      if (i === 3) return withSeedAi(r, "NO_APPEAL", true);
+      if (i === 5) return withSeedAi(r, "UNABLE", true);
+      if (i === 9) return withSeedAi(r, "error", false);
+      return r;
+    }),
     "task_records_T_2024_06_GZ": generateGZRecords("6", false).map((r) => ({ ...r, fillStatus: 0, auditStatus: 0, submitter: "-", submitTime: "-", auditor: "-", auditTime: "-" })).map((r, i) => i === 11 ? { ...r, doNotIssue: true } : r),
 };
 
@@ -633,39 +673,8 @@ export const mockApi = {
         for (let i = index; i < currentData.length; i++) {
           if (currentData[i].fillStatus === 51) {
             const d = currentData[i];
-            const patient = d.data.PATIENT_NAME || "";
-            const outDate = d.data.DISCHARGE_DATE || "";
-            const proj = d.data.HOSPITAL_ITEM_NAME || d.data.PROJECT_NAME || "";
-    
-            const caseType = i % 3; // 0: 申诉, 1: 不申诉, 2: 无法处理
-            const isAppeal = caseType === 0;
-            const isNoAppeal = caseType === 1;
-            const isUnable = caseType === 2;
-            
-            const appealVal = isAppeal ? "申诉" : (isNoAppeal ? "不申诉" : "");
-            // 申诉情况：申诉原因展示推理结论；不申诉与无法处理情况：申诉原因置空
-            const appealReason = isAppeal 
-                ? "经智能病历全量分析，患者入院主诉明确且临床生化检验指标相符，符合基本医保限定支付指征，具备合理诊疗依据。" 
-                : "";
-            const appealAttachment = isAppeal ? `${patient}_${outDate}_${proj}_住院小结及用药记录.pdf` : "";
-            // 不申诉情况：申诉备注展示推理结论；无法处理：展示无法处理原因；申诉：展示建议备注
-            const appealRemark = isUnable 
-                ? "【无法处理】病历系统中未检索到该患者第3日手术麻醉记录单及影像PACS报告原件，关键佐证材料缺失，智能规则无法自动定性，需人工审核判定。" 
-                : (isNoAppeal 
-                    ? "经医保规则库核对，该项目使用超出限定计费频次与单日推荐用量，病历中未查见抢救或特殊指征，违规事实清楚，建议接受核减。" 
-                    : "建议调取患者住院病程记录与生化检验单进行核验");
-    
-            const aiData = {
-              IS_APPEAL: appealVal,
-              APPEAL_REASON: appealReason,
-              APPEAL_ATTACHMENT: appealAttachment,
-              APPEAL_REMARK: appealRemark,
-            };
-            currentData[i] = {
-              ...applyAiResult(d, aiData, false),
-              aiResult: aiData,
-              evidence: appealAttachment ? [appealAttachment] : [],
-            };
+            const analysis = buildScenarioAnalysis(scenarioForRecord(String(d.id || i)), contextFromRecord(d));
+            currentData[i] = mergeAiFillRecord(d, analysis, false).record;
             modified = true;
             found = true;
             // update index to next
@@ -685,6 +694,23 @@ export const mockApi = {
         }
       }, 500); // every 500ms fill one record
     }
+  },
+  runSingleAiFill: (taskId: string, recordId: string) => {
+    const tasks = readTasks();
+    const parentId = resolveParentId(taskId, tasks);
+    const parent = tasks.find((task) => task.id === parentId);
+    if (!parent) return { ok: false as const, reason: "未找到任务" };
+    if (parent.status === "END") return { ok: false as const, reason: "任务已结束，不能 AI 填报" };
+    const details = readDetails(parentId);
+    const index = details.findIndex((item) => item.id === recordId);
+    if (index < 0) return { ok: false as const, reason: "未找到明细" };
+    const current = details[index] as any;
+    const analysis = resolveTriggeredAnalysis(current);
+    const merged = mergeAiFillRecord(current, analysis, false);
+    details[index] = merged.record;
+    writeDetails(parentId, details);
+    refreshTaskAggregate(parentId);
+    return { ok: true as const, record: merged.record, draftApplied: merged.draftApplied };
   },
   abortAIFill: (taskId: string) => {
     let tasks = JSON.parse(localStorage.getItem(STORAGE_KEYS.TASKS) || "null");
