@@ -5,6 +5,14 @@ import { UploadCloud, FileSpreadsheet, X, Download, CheckCircle2 } from "lucide-
 import { toast } from "@/src/components/ui/Toast";
 import * as XLSX from "xlsx";
 import { getInsuranceCategories } from "@/src/lib/insuranceCategoryStore";
+import {
+  hasTaskDeductionLedger,
+  isEligibleEndedFeedbackTask,
+  isTaskGenerated,
+  loadDeductibleDetailRecords,
+  replaceTaskDeductionLedger,
+  updateDeductionLedgerRecord,
+} from "@/src/lib/deductionGenerationStore";
 import { resolveDeductionSplit } from "@/src/lib/deductionSplit";
 import { mockApi, Task } from "@/src/lib/mockData";
 import { addDeductionImportRecord } from "@/src/pages/deduction-management/import-records/DeductionImportRecordsView";
@@ -228,13 +236,23 @@ export function ImportDeductionModal({ isOpen, onClose, onSuccess }: ImportDeduc
       }
 
       // 如果 rows 为空（如模拟点击确认或空模板），提供包含各种典型场景的完整示例行进行真实推演
+      const allTasks = mockApi.getTasks(1, 1000).data;
+
+      // 确保默认已生成但尚未物化台账的已结束反馈任务先写入 deduction_ledger_v1，保证存在可索引的扣减明细 ID
+      allTasks.forEach((task) => {
+        if (isTaskGenerated(task.id) && !hasTaskDeductionLedger(task.id) && isEligibleEndedFeedbackTask(task)) {
+          replaceTaskDeductionLedger(task.id);
+        }
+      });
+
       if (rows.length === 0) {
         // 查找系统中已有的真实一条明细 ID 作为更新/删除测试靶标
-        const allTasks = mockApi.getTasks(1, 1000).data;
         let existingDedId1 = "";
         let existingDedId2 = "";
         for (const t of allTasks) {
-          const recs = mockApi.getTaskDetailRecords(t.id, false);
+          const recs = hasTaskDeductionLedger(t.id)
+            ? loadDeductibleDetailRecords(t)
+            : mockApi.getTaskDetailRecords(t.id, false);
           if (recs && recs.length > 0) {
             for (const r of recs) {
               if (r.data?.DEDUCTION_DETAIL_ID) {
@@ -277,15 +295,23 @@ export function ImportDeductionModal({ isOpen, onClose, onSuccess }: ImportDeduc
       // 获取当前已启用的医保业务分类配置
       const enabledConfigs = getInsuranceCategories().filter(c => c.enabled);
 
-      // 读取系统所有已存在记录，建立明细 ID 索引与所属任务映射
-      const allTasks = mockApi.getTasks(1, 1000).data;
-      const existingRecordIndex = new Map<string, { task: Task; record: any }>();
+      // 读取系统所有已存在记录（包含 deduction_ledger_v1 与独立手工任务），建立明细 ID 索引与所属任务映射
+      const existingRecordIndex = new Map<string, { task: Task; record: any; source: "ledger" | "task" }>();
 
       allTasks.forEach(task => {
+        if (hasTaskDeductionLedger(task.id)) {
+          const ledgerRecs = loadDeductibleDetailRecords(task);
+          ledgerRecs.forEach(rec => {
+            if (rec.data && rec.data.DEDUCTION_DETAIL_ID) {
+              existingRecordIndex.set(rec.data.DEDUCTION_DETAIL_ID, { task, record: rec, source: "ledger" });
+            }
+          });
+          return;
+        }
         const details = mockApi.getTaskDetailRecords(task.id, false);
         details.forEach(rec => {
           if (rec.data && rec.data.DEDUCTION_DETAIL_ID) {
-            existingRecordIndex.set(rec.data.DEDUCTION_DETAIL_ID, { task, record: rec });
+            existingRecordIndex.set(rec.data.DEDUCTION_DETAIL_ID, { task, record: rec, source: "task" });
           }
         });
       });
@@ -427,24 +453,41 @@ export function ImportDeductionModal({ isOpen, onClose, onSuccess }: ImportDeduc
           // 一致：根据“是否删除”执行更新或删除
           if (isDelete) {
             // 手动改为“是”，匹配后执行删除
-            matched.record.isRemoved = true;
-            matched.record.data.IS_INCLUDED_IN_DEDUCTION = "否";
-            matched.record.data.REMARK = remark || "导入标记删除";
-            mockApi.saveTaskDetailRecord(matched.task.id, matched.record);
+            const removedRecord = {
+              ...matched.record,
+              isRemoved: true,
+              data: {
+                ...matched.record.data,
+                IS_INCLUDED_IN_DEDUCTION: "否",
+                REMARK: remark || "导入标记删除",
+              },
+            };
+            if (matched.source === "ledger") {
+              updateDeductionLedgerRecord(matched.task.id, dedId, () => removedRecord);
+            } else {
+              mockApi.saveTaskDetailRecord(matched.task.id, removedRecord);
+            }
             removeCount++;
           } else {
             // “是否删除”默认为空，执行更新
-            matched.record.isRemoved = false;
-            matched.record.data = {
-              ...matched.record.data,
-              ...baseRecordData,
-              DEDUCTION_DETAIL_ID: dedId,
-              IS_INCLUDED_IN_DEDUCTION: "是",
-              _PERSON_CATEGORY: origPersonCat || personCat,
-              _IS_ONLINE: origOnlineOffline || onlineOffline,
-              _DATA_SOURCE: matched.record.data._DATA_SOURCE || "导入更新"
+            const updatedRecord = {
+              ...matched.record,
+              isRemoved: false,
+              data: {
+                ...matched.record.data,
+                ...baseRecordData,
+                DEDUCTION_DETAIL_ID: dedId,
+                IS_INCLUDED_IN_DEDUCTION: "是",
+                _PERSON_CATEGORY: origPersonCat || personCat,
+                _IS_ONLINE: origOnlineOffline || onlineOffline,
+                _DATA_SOURCE: matched.record.data._DATA_SOURCE || "导入更新",
+              },
             };
-            mockApi.saveTaskDetailRecord(matched.task.id, matched.record);
+            if (matched.source === "ledger") {
+              updateDeductionLedgerRecord(matched.task.id, dedId, () => updatedRecord);
+            } else {
+              mockApi.saveTaskDetailRecord(matched.task.id, updatedRecord);
+            }
             updateCount++;
           }
         } 

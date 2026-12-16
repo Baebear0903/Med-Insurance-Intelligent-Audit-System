@@ -1,5 +1,5 @@
 import { normalizeAppeal } from "./auditStateMachine";
-import { DEDUCTION_SPLIT_RATIO, roundMoney } from "./deductionSplit";
+import { DEDUCTION_SPLIT_RATIO, hasExplicitAmount, resolveDeductionSplit, roundMoney } from "./deductionSplit";
 import { mockApi } from "./mockData";
 import { getInsuranceCategories } from "./insuranceCategoryStore";
 import { isPublicityTask as matchPublicityTask } from "./taskKind";
@@ -80,6 +80,83 @@ function writeLedgerFile(file: LedgerFile) {
 
 export function listDeductionLedger(): DeductionLedgerEntry[] {
   return Object.values(readLedgerFile().tasks).flat();
+}
+
+export function hasTaskDeductionLedger(taskId: string): boolean {
+  const ledger = readLedgerFile();
+  return Object.prototype.hasOwnProperty.call(ledger.tasks, taskId);
+}
+
+/**
+ * 统一计算单条有效扣减明细的扣减总额：
+ * 1) 若显式填写了药耗或其它金额（含 0），按 resolveDeductionSplit 汇总；
+ * 2) 否则若存在显式 _DEDUCTION_AMOUNT，直接使用；
+ * 3) 否则按默认 70/30 拆分由 VIOLATION_AMOUNT 推算，避免历史种子显示 0.00。
+ */
+export function computeRecordDeductionAmount(data: Record<string, any> | null | undefined): number {
+  if (!data) return 0;
+  const violation = Number(data.VIOLATION_AMOUNT) || 0;
+  const hasExplicitSplit = hasExplicitAmount(data._DEDUCTION_MED_COM) || hasExplicitAmount(data._DEDUCTION_OTHER);
+  if (hasExplicitSplit) {
+    const split = resolveDeductionSplit(violation, data._DEDUCTION_MED_COM, data._DEDUCTION_OTHER);
+    return roundMoney(split.med + split.other);
+  }
+  if (hasExplicitAmount(data._DEDUCTION_AMOUNT)) {
+    return roundMoney(Number(data._DEDUCTION_AMOUNT) || 0);
+  }
+  const split = resolveDeductionSplit(violation, undefined, undefined);
+  return roundMoney(split.med + split.other);
+}
+
+/**
+ * 按扣减明细 ID（或记录 ID）更新或标记删除 deduction_ledger_v1 中的单条台账记录，
+ * 不触碰原反馈任务明细，并同步更新元数据中的有效条数与总扣减额。
+ */
+export function updateDeductionLedgerRecord(
+  taskId: string,
+  deductionDetailIdOrRecordId: string,
+  updater: (record: any) => any,
+): boolean {
+  const ledger = readLedgerFile();
+  const entries = ledger.tasks[taskId];
+  if (!Array.isArray(entries)) return false;
+
+  const targetIdx = entries.findIndex(
+    (entry) =>
+      entry?.record?.data?.DEDUCTION_DETAIL_ID === deductionDetailIdOrRecordId ||
+      entry?.record?.id === deductionDetailIdOrRecordId,
+  );
+  if (targetIdx < 0) return false;
+
+  const updatedRecord = updater(entries[targetIdx].record);
+  entries[targetIdx] = {
+    ...entries[targetIdx],
+    record: updatedRecord,
+  };
+  ledger.tasks[taskId] = entries;
+  writeLedgerFile(ledger);
+
+  if (typeof localStorage !== "undefined") {
+    const metaMap = getGeneratedTaskMetaMap();
+    if (metaMap[taskId]) {
+      const activeRecords = entries
+        .map((entry) => entry.record)
+        .filter((record) => record?.data && !record.isRemoved && record.data.IS_INCLUDED_IN_DEDUCTION !== "否");
+      const totalAmount = roundMoney(
+        activeRecords.reduce((sum, record) => sum + computeRecordDeductionAmount(record.data), 0),
+      );
+      metaMap[taskId] = {
+        ...metaMap[taskId],
+        recordCount: activeRecords.length,
+        totalAmount,
+      };
+      localStorage.setItem(DEDUCTION_META_STORAGE_KEY, JSON.stringify(metaMap));
+    }
+  }
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event("task_updated"));
+  }
+  return true;
 }
 
 export function getGeneratedTaskMetaMap(): Record<string, GeneratedTaskMeta> {

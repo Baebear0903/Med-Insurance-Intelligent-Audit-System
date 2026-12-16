@@ -18,6 +18,7 @@ import {
   startDeductionGeneration, 
   isTaskGenerated,
   loadDeductibleDetailRecords,
+  computeRecordDeductionAmount,
   GenerationProgressState 
 } from "@/src/lib/deductionGenerationStore";
 
@@ -118,7 +119,7 @@ export default function DeductionDetails() {
         let sumDeduction = 0;
         validDetails.forEach(d => {
           sumViolation += Number(d.VIOLATION_AMOUNT) || 0;
-          sumDeduction += (Number(d._DEDUCTION_MED_COM) || 0) + (Number(d._DEDUCTION_OTHER) || 0) || (Number(d._DEDUCTION_AMOUNT) || 0);
+          sumDeduction += computeRecordDeductionAmount(d);
         });
 
         groups[groupId].deductibleCount += validDetails.length;

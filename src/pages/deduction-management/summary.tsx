@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo } from "react";
 import { Table, Column } from "@/src/components/ui/Table";
 import { Button } from "@/src/components/ui/Button";
 import { Download, FileText, AlertCircle, Pill, Package } from "lucide-react";
-import { mockApi } from "@/src/lib/mockData";
+import { isPublicityTask, mockApi } from "@/src/lib/mockData";
 import { toast } from "@/src/components/ui/Toast";
 import { exportToExcel } from "@/src/lib/exportUtils";
 import { PieChart, Pie, Cell, BarChart, Bar, XAxis, YAxis, CartesianGrid, ResponsiveContainer, Tooltip } from 'recharts';
@@ -270,8 +270,9 @@ export default function DeductionSummary() {
       const allTasks = mockApi.getTasks(1, 1000).data;
       const endedTasks = allTasks.filter(t => {
         if (t.parentId || t.status !== "END") return false;
+        if (isPublicityTask(t)) return false;
         if (t.isManual || t.isDeductionOnly || t.templateId === "TPL_DED_CUSTOM" || t.businessCategory === "其他分类" || isTaskGenerated(t.id)) return true;
-        return Boolean(t.templateName?.includes("反馈") || t.templateName?.includes("扣减") || t.templateId === "TPL_GZ_YB");
+        return Boolean(t.templateName?.includes("反馈") || t.templateId === "TPL_GZ_YB");
       });
       
       let allDetails: any[] = [];

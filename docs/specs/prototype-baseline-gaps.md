@@ -1,5 +1,7 @@
 # 原型基线遗留问题与待对齐清单
 
+> **状态更新（2026-12-16 · M1–M5 全部完成并验收收口）**：以下 P0、P1、P2 与智能体侧 V2.0/V2.1 增量项（含「医保知识 › 医保规则」）均已按 [implementation-roadmap.md](./implementation-roadmap.md) 完成落地，并通过 6 项自动化校验门禁及 `ego-browser` 桌面端实机验收。本文档保留原始基线问题记录作为演进追溯依据。
+
 本文档记录项目初始化扫描时，当前前端原型代码（`src/`）相对权威业务规格（[GLOSSARY.md](../../GLOSSARY.md)、[audit-state-machine-v1.1.md](./audit-state-machine-v1.1.md)）存在的已知偏差与缺陷，供后续迭代排期与修复时直接对照。
 
 ## 1. P0：影响核心演示闭环的存储与逻辑缺陷

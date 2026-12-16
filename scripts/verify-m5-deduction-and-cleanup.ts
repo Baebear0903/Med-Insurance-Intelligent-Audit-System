@@ -41,10 +41,14 @@ const { STORAGE_KEYS, isPublicityTask, mockApi } = mockModule;
 const {
   DEDUCTION_LEDGER_STORAGE_KEY,
   DEDUCTION_META_STORAGE_KEY,
+  computeRecordDeductionAmount,
   getGeneratedTaskMetaMap,
+  hasTaskDeductionLedger,
   listDeductionLedger,
+  loadDeductibleDetailRecords,
   replaceTaskDeductionLedger,
   startDeductionGeneration,
+  updateDeductionLedgerRecord,
 } = deductionModule;
 const { DEDUCTION_SPLIT_RATIO, resolveDeductionSplit } = splitModule;
 const { buildCalendarYearOptions, builtinCalendarCategoryNames } = calendarModule;
@@ -249,6 +253,47 @@ assert(fieldType("MEDICAL_CATEGORY") === "TEXT" && fieldType("HOSPITAL_NO") === 
 const templateEditor = readFileSync(new URL("../src/pages/review-template/add-review-template/index.tsx", import.meta.url), "utf8");
 assert(!templateEditor.includes('{ name: "ORDER_DEPT_NAME"') && !templateEditor.includes('{ name: "EXEC_DEPT_NAME"'), "标准字段去掉重复的科室名称项");
 assert(templateEditor.includes('ORDER_DEPT_NAME: "ORDER_DEPT"') && templateEditor.includes('EXEC_DEPT_NAME: "EXECUTE_DEPT"'), "旧标准字段名仍映射到开单科室和执行科室");
+
+console.log("6. 种子扣减额回退、台账按扣减明细 ID 更新/软删与概览排除公示任务");
+assert(computeRecordDeductionAmount({ VIOLATION_AMOUNT: "221.00" }) === 221, "无显式扣减字段的历史种子按 70/30 回退非零总额");
+assert(computeRecordDeductionAmount({ VIOLATION_AMOUNT: "200", _DEDUCTION_MED_COM: "0", _DEDUCTION_OTHER: "120" }) === 120, "显式 0 药耗金额不回退覆盖");
+await wait(5);
+const importTestTask = mockApi.createTask({
+  name: "2026年06月台账导入更新校验",
+  dueDate: "2026-06-30",
+  templateId: "TPL_GZ_YB",
+  templateName: "广州医保（线下）反馈",
+  departmentId: 1,
+  belongingMonth: "2026-06",
+});
+localStorage.setItem(STORAGE_KEYS.taskDetails(importTestTask.id), JSON.stringify([
+  { id: "imp-1", doNotIssue: false, isRemoved: false, fillStatus: 3, data: { IS_APPEAL: "不申诉", VIOLATION_AMOUNT: "100", PATIENT_NAME: "甲" } },
+  { id: "imp-2", doNotIssue: true, isRemoved: false, fillStatus: 0, data: { IS_APPEAL: "不申诉", VIOLATION_AMOUNT: "200", PATIENT_NAME: "乙" } },
+]));
+assert(mockApi.endTask(importTestTask.id) === true, "结束导入校验反馈任务成功");
+assert(hasTaskDeductionLedger(importTestTask.id) === true, "已写入独立扣减台账");
+const originBeforeImport = detailSnapshot(importTestTask.id);
+const beforeImportRecs = loadDeductibleDetailRecords(importTestTask);
+const dedId1 = beforeImportRecs[0]?.data?.DEDUCTION_DETAIL_ID;
+const dedId2 = beforeImportRecs[1]?.data?.DEDUCTION_DETAIL_ID;
+assert(Boolean(dedId1 && dedId2), "台账明细具备可索引的 DEDUCTION_DETAIL_ID");
+const updatedOk = updateDeductionLedgerRecord(importTestTask.id, dedId1, (rec) => ({
+  ...rec,
+  data: { ...rec.data, _DEDUCTION_MED_COM: "50.00", _DEDUCTION_OTHER: "30.00", _DEDUCTION_AMOUNT: "80.00" },
+}));
+assert(updatedOk === true, "按 DEDUCTION_DETAIL_ID 更新台账明细成功");
+const removedOk = updateDeductionLedgerRecord(importTestTask.id, dedId2, (rec) => ({
+  ...rec,
+  isRemoved: true,
+  data: { ...rec.data, IS_INCLUDED_IN_DEDUCTION: "否" },
+}));
+assert(removedOk === true, "按 DEDUCTION_DETAIL_ID 软删台账明细成功");
+const afterImportRecs = loadDeductibleDetailRecords(importTestTask);
+assert(afterImportRecs.length === 1 && Number(afterImportRecs[0]?.data?._DEDUCTION_AMOUNT) === 80, "台账更新与软删生效且反映在读取结果");
+assert(getGeneratedTaskMetaMap()[importTestTask.id]?.recordCount === 1 && getGeneratedTaskMetaMap()[importTestTask.id]?.totalAmount === 80, "台账更新后同步刷新元数据条数与总额");
+assert(detailSnapshot(importTestTask.id) === originBeforeImport, "导入更新台账不修改原反馈任务明细");
+const summarySource = readFileSync(new URL("../src/pages/deduction-management/summary.tsx", import.meta.url), "utf8");
+assert(summarySource.includes("if (isPublicityTask(t)) return false;"), "扣减概览排除院内扣减公示任务");
 
 if (failed > 0) {
   console.error(`未通过 ${failed} 项`);
