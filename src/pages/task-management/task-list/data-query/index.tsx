@@ -34,7 +34,7 @@ import { ColumnSettingsModal, ColumnItem } from "@/src/components/ColumnSettings
 import { AiDrawerActions, AiSplitBody, hasAiPanelContent } from "@/src/components/AiAnalysisPanel";
 import { canTriggerSingleAiFill } from "@/src/lib/aiAnalysisMock";
 import { useUser } from "@/src/lib/userContext";
-import { useTaskParsing, setTaskParsing, incrementTaskRefreshClickCount } from "@/src/lib/taskParsingStore";
+import { useTaskParsing, isTaskRematching, setTaskParsing, incrementTaskRefreshClickCount } from "@/src/lib/taskParsingStore";
 
 // Mock data generator no longer used, removed
 const MOCK_USERS = [
@@ -113,9 +113,26 @@ export default function DataQuery() {
 
   const handleRefreshPage = () => {
     if (!task) return;
+    const wasRematching = isTaskRematching(task.id);
     setIsRefreshing(true);
     setTimeout(() => {
       setIsRefreshing(false);
+      const latestTask = mockApi.getTaskById(task.id);
+      if (!latestTask || (wasRematching && latestTask.status === "END")) {
+        fetchTaskData();
+        return;
+      }
+      if (wasRematching) {
+        if (!isTaskRematching(task.id)) {
+          fetchTaskData();
+          return;
+        }
+        const result = mockApi.completeVisitRematch(task.id);
+        if (result.ok) toast("重新匹配就诊完成", "success");
+        fetchTaskData();
+        return;
+      }
+      if (isTaskRematching(task.id)) return;
       const nextCount = incrementTaskRefreshClickCount(task.id);
       if (nextCount >= 3) {
         setTaskParsing(task.id, false);
@@ -364,7 +381,13 @@ export default function DataQuery() {
 
   const fetchTaskData = () => {
     const allTasks = mockApi.getTasks(1, 1000).data;
-    const t = allTasks.find((t) => t.id === id) || allTasks[0];
+    const t = id ? allTasks.find((t) => t.id === id) : allTasks[0];
+    if (!t) {
+      setTask(null);
+      setTemplate(null);
+      setData([]);
+      return;
+    }
     if (t) {
       setTask(t);
       const allTemplates = mockApi.getTemplates();
@@ -440,8 +463,12 @@ export default function DataQuery() {
       fetchTaskData();
     };
     window.addEventListener("task_updated", handleUpdate);
+    window.addEventListener("storage", handleUpdate);
+    const refreshProgress = window.setInterval(handleUpdate, 1000);
     return () => {
       window.removeEventListener("task_updated", handleUpdate);
+      window.removeEventListener("storage", handleUpdate);
+      window.clearInterval(refreshProgress);
     };
   }, [id]);
 
@@ -466,8 +493,8 @@ export default function DataQuery() {
 
   const handleRestartAIFill = () => {
     if (task) {
-      toast("正在重新AI填报...", "success");
-      mockApi.startAIFill(task.id, true);
+      const result = mockApi.startAIFill(task.id, true);
+      toast(result.ok ? "正在重新 AI 填报..." : result.reason || "启动失败", result.ok ? "success" : "error");
       fetchTaskData();
     }
   };
@@ -482,8 +509,8 @@ export default function DataQuery() {
 
   const handleContinueAIFill = () => {
     if (task) {
-      toast("继续AI填报...", "success");
-      mockApi.startAIFill(task.id, false);
+      const result = mockApi.startAIFill(task.id, false);
+      toast(result.ok ? "继续 AI 填报..." : result.reason || "启动失败", result.ok ? "success" : "error");
       fetchTaskData();
     }
   };
@@ -493,15 +520,13 @@ export default function DataQuery() {
 
   const queryFields = template.fields.filter((f) => f.isQueryable && (isManagementRole(role) || !f.adminVisible));
 
-  const aiProgressCount = data.filter((d) => d.isAiFilled || d.fillStatus === 1).length;
-  const aiTotalCount = data.length;
-  
-  const isAIFillingActive = data.some(d => d.fillStatus === 51);
-  const isAIPaused = data.some(d => d.fillStatus === 52);
-  // Only show progress if it's "医保审核反馈" type and we have some records, and we've engaged AI filling features
-  // Or just if we have started filling before (like `aiProgressCount > 0`, `isAIFillingActive`, `isAIPaused`)
-  const hasEngagedAIFill = aiProgressCount > 0 || isAIFillingActive || isAIPaused;
-  const showAiProgress = template.templateType === "医保审核反馈" && aiTotalCount > 0 && hasEngagedAIFill;
+  const aiProgress = mockApi.getAIFillProgress(task.id);
+  const aiProgressCount = aiProgress.completed;
+  const aiTotalCount = aiProgress.total;
+  const aiPercent = aiTotalCount ? Math.round(aiProgressCount / aiTotalCount * 100) : 100;
+  const isAIFillingActive = aiProgress.active;
+  const isAIPaused = !isAIFillingActive && aiProgressCount < aiTotalCount;
+  const showAiProgress = template.templateType === "医保审核反馈" && aiProgress.visible;
 
   const configurableColumns: ColumnItem[] = template.fields
     .filter(f => f.isShow !== false && (isManagementRole(role) || !f.adminVisible))
@@ -699,9 +724,9 @@ export default function DataQuery() {
             <div className="w-16 h-16 bg-amber-50 text-amber-500 rounded-full flex items-center justify-center mb-5 border border-amber-200 shadow-sm animate-pulse">
               <RefreshCw className="w-8 h-8 animate-spin text-amber-600" />
             </div>
-            <h2 className="text-xl font-bold text-slate-800 mb-2">当前数据解析更新中，请稍候</h2>
+            <h2 className="text-xl font-bold text-slate-800 mb-2">{isTaskRematching(task.id) ? "当前任务重新匹配就诊中，请稍候" : "当前数据解析更新中，请稍候"}</h2>
             <p className="text-slate-500 text-sm mb-6 leading-relaxed">
-              任务【{task.name}】正在进行数据解析校验与更新，数据更新完成前暂不支持查看明细。
+              任务【{task.name}】正在进行{isTaskRematching(task.id) ? "重新匹配就诊" : "数据解析校验与更新"}，数据更新完成前暂不支持查看明细。
             </p>
             <div className="flex items-center gap-3">
               <Link to="/task-management/task-list/index">
@@ -754,15 +779,15 @@ export default function DataQuery() {
                 <motion.div 
                   className="h-full bg-blue-500 rounded-full"
                   initial={{ width: 0 }}
-                  animate={{ width: `${(aiProgressCount / aiTotalCount) * 100}%` }}
+                  animate={{ width: `${aiPercent}%` }}
                   transition={{ duration: 0.5 }}
                 />
               </div>
               <span className="text-sm text-slate-500 font-mono">
-                {aiProgressCount}/{aiTotalCount} ({Math.round((aiProgressCount / aiTotalCount) * 100)}%)
+                {aiProgressCount}/{aiTotalCount} ({aiPercent}%)
               </span>
               
-              {aiProgressCount === aiTotalCount && (
+              {task.status !== "END" && aiProgressCount === aiTotalCount && (
                 <button 
                   onClick={handleRestartAIFill}
                   className="text-xs text-blue-600 hover:text-blue-800 font-medium ml-2 transition-colors focus:outline-none"
@@ -772,7 +797,7 @@ export default function DataQuery() {
                 </button>
               )}
 
-              {aiProgressCount < aiTotalCount && isAIFillingActive && (
+              {task.status !== "END" && aiProgressCount < aiTotalCount && isAIFillingActive && (
                 <button 
                   onClick={handleAbortAIFill}
                   className="text-xs text-red-500 hover:text-red-700 font-medium ml-2 transition-colors focus:outline-none"
@@ -782,7 +807,7 @@ export default function DataQuery() {
                 </button>
               )}
 
-              {aiProgressCount < aiTotalCount && isAIPaused && (
+              {task.status !== "END" && aiProgressCount < aiTotalCount && isAIPaused && (
                 <div className="flex items-center gap-1 ml-2">
                   <button 
                     onClick={handleContinueAIFill}
@@ -1356,6 +1381,13 @@ export default function DataQuery() {
                     </div>
                   </div>
                 </div>
+              </section>
+
+              <section className="space-y-2 text-sm">
+                <h4 className="font-semibold text-slate-800">AI 填报结论与当前申诉内容</h4>
+                {[["是否申诉", "IS_APPEAL"], ["申诉理由", "APPEAL_REASON"], ["申诉附件", "APPEAL_ATTACHMENT"], ["申诉备注", "APPEAL_REMARK"]].map(([label, key]) => (
+                  <div key={key} className="grid grid-cols-[80px_1fr] gap-3"><span className="text-slate-500">{label}</span><span className="whitespace-pre-wrap break-words">{selectedRecord[key] || "—"}</span></div>
+                ))}
               </section>
 
               {/* 基本信息 */}

@@ -13,9 +13,25 @@ import { Link } from "react-router-dom";
 import { Modal } from "@/src/components/ui/Modal";
 import { cn } from "@/src/lib/utils";
 import { addImportRecord } from "@/src/components/ImportRecordsView";
-import { setTaskParsing } from "@/src/lib/taskParsingStore";
+import { setTaskParsing, useTaskParsing, taskBusyReason } from "@/src/lib/taskParsingStore";
 
 export function TaskList() {
+  useTaskParsing();
+  const [isRematchModalOpen, setIsRematchModalOpen] = useState(false);
+  const [hoverTip, setHoverTip] = useState<{ text: string; left: number; top: number } | null>(null);
+  const showHoverTip = (text: string | undefined, target: HTMLElement) => {
+    if (!text) return;
+    const rect = target.getBoundingClientRect();
+    const maxLeft = typeof window !== "undefined" ? window.innerWidth - 180 : rect.left;
+    const left = Math.max(180, Math.min(maxLeft, rect.left + rect.width / 2));
+    setHoverTip({ text, left, top: rect.top - 8 });
+  };
+  const hideHoverTip = () => setHoverTip(null);
+  const guardTask = (id: string, allowRematching = false) => {
+    const reason = taskBusyReason(id, allowRematching);
+    if (reason) toast(reason, "info");
+    return !!reason;
+  };
   const [isColumnSettingsOpen, setIsColumnSettingsOpen] = useState(false);
   const [configurableColumns, setConfigurableColumns] = useState<ColumnItem[]>([
     { key: "name", title: "任务名称", visible: true },
@@ -76,6 +92,12 @@ export function TaskList() {
 
   useEffect(() => {
     fetchData();
+    window.addEventListener("task_updated", fetchData);
+    window.addEventListener("storage", fetchData);
+    return () => {
+      window.removeEventListener("task_updated", fetchData);
+      window.removeEventListener("storage", fetchData);
+    };
   }, [page]);
 
   useEffect(() => {
@@ -179,7 +201,7 @@ export function TaskList() {
 
   // Action generators
   const renderActions = (r: Task) => {
-    const actions: Array<{ label: string, onClick: () => void, isLink?: boolean, linkTo?: string, isDanger?: boolean }> = [];
+    const actions: Array<{ label: string, onClick: () => void, isLink?: boolean, linkTo?: string, isDanger?: boolean, title?: string }> = [];
     
     // Actions mapping
     const endTask = { label: "结束任务", onClick: () => { setActiveTask(r); setIsEndTaskModalOpen(true); }, isDanger: true };
@@ -203,8 +225,8 @@ export function TaskList() {
       } 
     };
     const intelligentFill = { label: "AI填报", onClick: () => { 
-      toast("正在进行AI填报", "success"); 
-      mockApi.startAIFill(r.id);
+      const result = mockApi.startAIFill(r.id);
+      toast(result.ok ? "正在进行 AI 填报" : result.reason || "AI 填报失败", result.ok ? "success" : "error");
       fetchData();
     } };
     const importAction = { 
@@ -223,6 +245,18 @@ export function TaskList() {
       fetchData();
     } };
 
+    const rematchAction = {
+      label: "匹配就诊",
+      title: "数据导入时已自动匹配就诊，点击此处可以手动重新匹配",
+      onClick: () => {
+        if (!mockApi.getTaskDetailRecords(r.id).some((record: any) => !record.isRemoved)) {
+          toast("当前任务暂无已导入数据，无法重新匹配就诊", "warning");
+          return;
+        }
+        setActiveTask(r);
+        setIsRematchModalOpen(true);
+      },
+    };
     const template = templates.find(t => t.id === r.templateId);
     const isDispatchTemplate = template?.templateType === "医保明细下发";
 
@@ -252,7 +286,11 @@ export function TaskList() {
         break;
     }
 
-    const orderIndex = ["导入", "导入记录", "AI填报", "下发", "重新下发", "结束任务", "结果导入", "下载数据"];
+    if (template?.templateType === "医保审核反馈" && ["CREATE", "PUBLISH", "SUBMITTED", "COMPLETE"].includes(r.status)) {
+      if (!actions.includes(importRecordsAction)) actions.push(importRecordsAction);
+      actions.push(rematchAction);
+    }
+    const orderIndex = ["导入", "导入记录", "匹配就诊", "AI填报", "下发", "重新下发", "结束任务", "结果导入", "下载数据"];
     actions.sort((a, b) => {
       const idxA = orderIndex.indexOf(a.label);
       const idxB = orderIndex.indexOf(b.label);
@@ -265,7 +303,21 @@ export function TaskList() {
           const colorClass = act.isDanger ? "text-red-500 hover:text-red-700" : "text-blue-600 hover:text-blue-800";
           return act.isLink ? 
             <Link key={i} to={act.linkTo!} className={`${colorClass} text-sm whitespace-nowrap`}>{act.label}</Link> :
-            <button key={i} onClick={act.onClick} className={`${colorClass} text-sm whitespace-nowrap`}>{act.label}</button>;
+            <button
+              key={i}
+              aria-label={act.title}
+              data-tooltip={act.title}
+              onMouseEnter={(e) => showHoverTip(act.title, e.currentTarget)}
+              onMouseLeave={hideHoverTip}
+              onFocus={(e) => showHoverTip(act.title, e.currentTarget)}
+              onBlur={hideHoverTip}
+              onClick={() => {
+                hideHoverTip();
+                if (["导入", "匹配就诊", "AI填报", "下发", "重新下发"].includes(act.label) && guardTask(r.id)) return;
+                act.onClick();
+              }}
+              className={`${colorClass} text-sm whitespace-nowrap`}
+            >{act.label}</button>;
         })}
       </div>
     );
@@ -353,6 +405,7 @@ export function TaskList() {
   };
 
   const handleImport = (isResult = false) => {
+    if (activeTask && guardTask(activeTask.id)) return;
     const defaultName = isResult ? `${activeTask?.name || "医保明细"}_医保局反馈结果.xlsx` : `${activeTask?.name || "医保明细"}_数据导入模板.xlsx`;
     const targetFile = importFile || new File(["demo-binary-data"], defaultName, {
       type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -421,7 +474,7 @@ export function TaskList() {
   };
 
   const handleDispatch = () => {
-    if(!activeTask) return;
+    if(!activeTask || guardTask(activeTask.id)) return;
     const success = mockApi.dispatchTask(activeTask.id);
     if (!success) {
       toast("下发失败，可能该任务不在待下发状态", "error");
@@ -434,7 +487,7 @@ export function TaskList() {
   };
 
   const handleDeleteTasks = () => {
-    if (selectedIds.length === 0) return;
+    if (selectedIds.length === 0 || selectedIds.some(id => guardTask(id, true))) return;
     selectedIds.forEach((id) => mockApi.deleteTask(id));
     setIsMoreOpen(false);
     setSelectedIds([]);
@@ -474,7 +527,7 @@ export function TaskList() {
   };
 
   const handleEndTask = () => {
-    if(!activeTask) return;
+    if(!activeTask || guardTask(activeTask.id, true)) return;
     const ended = mockApi.endTask(activeTask.id);
     setIsEndTaskModalOpen(false);
     if (!ended) {
@@ -487,6 +540,27 @@ export function TaskList() {
 
   return (
     <div className="p-5 flex flex-col h-full bg-slate-50/50">
+      {hoverTip && (
+        <div
+          role="tooltip"
+          style={{ left: hoverTip.left, top: hoverTip.top }}
+          className="fixed z-50 -translate-x-1/2 -translate-y-full pointer-events-none px-2.5 py-1.5 rounded-md bg-slate-800 text-white text-xs shadow-lg whitespace-nowrap"
+        >
+          {hoverTip.text}
+          <span className="absolute left-1/2 top-full -translate-x-1/2 border-4 border-transparent border-t-slate-800" />
+        </div>
+      )}
+      <Modal isOpen={isRematchModalOpen} onClose={() => setIsRematchModalOpen(false)} title="重新匹配就诊确认" width="max-w-xl"
+        footer={<><Button variant="outline" onClick={() => setIsRematchModalOpen(false)}>取消</Button><Button onClick={() => {
+          if (!activeTask) return;
+          const result = mockApi.startVisitRematch(activeTask.id);
+          toast(result.ok ? "重新匹配就诊已启动，请进入任务明细刷新查看结果" : result.reason || "启动失败", result.ok ? "info" : "error");
+          setIsRematchModalOpen(false);
+          fetchData();
+        }}>确认重新匹配</Button></>}
+      >
+        <p className="text-sm text-slate-700 leading-relaxed">确认后将重新拉取数据湖最新数据并重算下发科室，将覆盖此前通过「导入更新」或手工调整的科室信息，是否继续？</p>
+      </Modal>
       <div className="bg-white rounded-lg shadow-sm border border-slate-200 p-5 flex flex-col h-full">
         {/* Toolbar Top */}
         <div className="flex items-center justify-between mb-4">

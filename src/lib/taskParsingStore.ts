@@ -1,6 +1,25 @@
 import { useState, useEffect } from "react";
 
 const STORAGE_KEY = "task_parsing_ids_v1";
+const REMATCH_KEY = "task_rematching_ids_v1";
+const related = (parent: string, id: string) => parent === id || id.startsWith(`${parent}_`);
+
+export function isTaskRematching(taskId: string | null | undefined): boolean {
+  if (!taskId || typeof window === "undefined") return false;
+  const ids: string[] = JSON.parse(localStorage.getItem(REMATCH_KEY) || "[]");
+  return ids.some(id => related(id, taskId));
+}
+
+export function setTaskRematching(taskId: string, active: boolean): void {
+  const ids: string[] = JSON.parse(localStorage.getItem(REMATCH_KEY) || "[]");
+  localStorage.setItem(REMATCH_KEY, JSON.stringify(active ? [...new Set([...ids, taskId])] : ids.filter(id => id !== taskId)));
+  window.dispatchEvent(new Event("task_parsing_changed"));
+}
+
+export function taskBusyReason(taskId: string, allowRematching = false): string | null {
+  if (isTaskRematching(taskId)) return allowRematching ? null : "所选任务重新匹配就诊中，请稍候";
+  return isTaskParsing(taskId) ? "所选任务数据解析更新中，请稍候" : null;
+}
 
 /**
  * 获取所有处于“数据解析更新中”的任务 ID 列表
@@ -20,17 +39,18 @@ export function getParsingTaskIds(): string[] {
  */
 export function isTaskParsing(taskId: string | null | undefined): boolean {
   if (!taskId) return false;
+  if (isTaskRematching(taskId)) return true;
   const list = getParsingTaskIds();
   if (list.includes(taskId)) return true;
   // 兼容父子任务的 ID 关联，如 T_2024_04_GZ 与 T_2024_04_GZ_0
-  return list.some(id => id === taskId || taskId.startsWith(id) || id.startsWith(taskId));
+  return list.some(id => related(id, taskId) || related(taskId, id));
 }
 
 /**
  * 设置指定任务的数据解析更新状态
  */
 export function setTaskParsing(taskId: string, isParsing: boolean): void {
-  if (!taskId) return;
+  if (!taskId || isTaskRematching(taskId)) return;
   try {
     const current = getParsingTaskIds();
     let updated: string[];
@@ -41,7 +61,7 @@ export function setTaskParsing(taskId: string, isParsing: boolean): void {
         updated = current;
       }
     } else {
-      updated = current.filter(id => id !== taskId && !id.startsWith(taskId) && !taskId.startsWith(id));
+      updated = current.filter(id => !related(id, taskId) && !related(taskId, id));
     }
     localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
     resetTaskRefreshClickCount(taskId);

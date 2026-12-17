@@ -1,3 +1,4 @@
+import { isTaskRematching, setTaskRematching, taskBusyReason } from "./taskParsingStore";
 import { DEPARTMENTS, Role, TaskWorkflowStatus } from "./constants";
 import { generateManualDeductionRecords } from "./manualDeductionHelper";
 import {
@@ -7,7 +8,6 @@ import {
   contextFromRecord,
   mergeAiFillRecord,
   resolveTriggeredAnalysis,
-  scenarioForRecord,
   type AiDecision,
 } from "./aiAnalysisMock";
 import {
@@ -37,11 +37,12 @@ export const STORAGE_KEYS = {
   taskDetails: (taskId: string) => `task_records_v26_${taskId}`,
 } as const;
 
-const MOCK_DATA_VERSION = "v37";
+const MOCK_DATA_VERSION = "v38";
 
 if (typeof window !== 'undefined') {
   if (localStorage.getItem(STORAGE_KEYS.MOCK_DATA_VERSION) !== MOCK_DATA_VERSION) {
-      localStorage.clear();
+      // v38 adds optional workflow metadata; preserve v37 user/demo data.
+      if (localStorage.getItem(STORAGE_KEYS.MOCK_DATA_VERSION) !== "v37") localStorage.clear();
       localStorage.setItem(STORAGE_KEYS.MOCK_DATA_VERSION, MOCK_DATA_VERSION);
   }
 }
@@ -59,6 +60,13 @@ export interface Task {
   updateTime: string;
   dueDate: string;
   parentId?: string;
+  aiBatch?: {
+    runId: string;
+    ids: string[];
+    completedIds: string[];
+    running: boolean;
+    heartbeat: number;
+  };
   isAIFilling?: boolean;
   aiFillProgress?: number;
   aiFillTotal?: number;
@@ -628,85 +636,96 @@ function actorBlocked(role?: Role): string | null {
   return null;
 }
 
-let activeIntervals: Record<string, NodeJS.Timeout> = {};
+const activeIntervals: Record<string, ReturnType<typeof setInterval>> = {};
+
+function aiEligible(record: DetailLike) {
+  return isEffectiveDetail(record) && !record.manuallyEdited && [0, 1, 51, 52].includes(Number(record.fillStatus));
+}
+
+function aiCompleted(record: DetailLike & { aiAnalysis?: { status?: string } }) {
+  return record.aiAnalysis?.status === "success" || (!record.aiAnalysis && (record.isAiFilled || record.fillStatus === 1));
+}
+
+function stopAiTimer(taskId: string) {
+  clearInterval(activeIntervals[taskId]);
+  delete activeIntervals[taskId];
+}
+
+export interface VisitRematchSummary {
+  total: number;
+  matched: number;
+  unmatched: number;
+  changedDepartments: number;
+  skippedTerminal: number;
+}
 
 export const mockApi = {
-  startAIFill: (taskId: string, restart = true) => {
-    let tasks = JSON.parse(localStorage.getItem(STORAGE_KEYS.TASKS) || "null");
-    let isSubtask = false;
-    let parentId = null;
-    if (tasks) {
-      const t = tasks.find((t: Task) => t.id === taskId);
-      if (t && t.parentId) {
-        isSubtask = true;
-        parentId = t.parentId;
-      }
-    }
-    const realTaskId = isSubtask ? parentId : taskId;
-    const parentTask = tasks?.find((item: Task) => item.id === realTaskId);
-    if (parentTask?.status === "END" || parentTask?.status === "CREATE") return;
-    const key = STORAGE_KEYS.taskDetails(realTaskId);
-    let data = JSON.parse(localStorage.getItem(key) || "null");
-    const aiEligible = (record: DetailLike) => {
-      if (record.manuallyEdited || record.isRemoved || record.doNotIssue) return false;
-      const status = Number(record.fillStatus);
-      return status === 0 || status === 1 || status === 51 || status === 52;
-    };
-    if (data) {
-      if (restart) {
-        data = data.map((record: DetailLike) => aiEligible(record) ? { ...record, fillStatus: 51, auditStatus: 51 } : record);
-      } else {
-         data = data.map((record: DetailLike) => {
-          if (record.fillStatus === 1) return record;
-          return aiEligible(record) ? { ...record, fillStatus: 51, auditStatus: 51 } : record;
-        });
-      }
-      localStorage.setItem(key, JSON.stringify(data));
-      window.dispatchEvent(new Event("task_updated"));
-      
-      if (activeIntervals[key]) {
-        clearInterval(activeIntervals[key]);
-      }
-
-      // Gradually complete them
-      let index = 0;
-      activeIntervals[key] = setInterval(() => {
-        let currentData = JSON.parse(localStorage.getItem(key) || "null");
-        if (!currentData) {
-          clearInterval(activeIntervals[key]);
-          delete activeIntervals[key];
+  getAIFillProgress: (taskId: string) => {
+    const tasks = readTasks();
+    const parentId = resolveParentId(taskId, tasks);
+    const batch = tasks.find(task => task.id === parentId)?.aiBatch;
+    const records = readDetails(parentId);
+    // Keep the run's scope stable when a user fills a queued record manually.
+    const ids = batch?.ids.filter(id => records.some(record => record.id === id && isEffectiveDetail(record))) || [];
+    const completed = ids.filter(id => batch?.completedIds.includes(id)).length;
+    return { visible: !!batch, total: ids.length, completed,
+      active: !!batch?.running && Date.now() - batch.heartbeat < 2000 && completed < ids.length };
+  },
+  startAIFill: (taskId: string, restart = false) => {
+    const tasks = readTasks();
+    const parentId = resolveParentId(taskId, tasks);
+    const parent = tasks.find(task => task.id === parentId);
+    const reason = taskBusyReason(parentId);
+    if (reason) return { ok: false, reason };
+    if (!parent || parent.status === "END" || isPublicityTask(parent)) return { ok: false, reason: "当前任务不能 AI 填报" };
+    const records = readDetails(parentId);
+    const ids = records.filter(aiEligible).map(record => String(record.id));
+    const previous = parent.aiBatch;
+    const continuing = !restart && !!previous;
+    const scope = continuing ? [...new Set([...previous.ids, ...ids])].filter(id => records.some(record => record.id === id && isEffectiveDetail(record))) : ids;
+    const completedIds = restart ? [] : scope.filter(id => previous?.ids.includes(id) ? previous.completedIds.includes(id) : aiCompleted(records.find(record => record.id === id)!));
+    const runId = `${Date.now()}-${Math.random()}`;
+    parent.aiBatch = { runId, ids: scope, completedIds, running: completedIds.length < scope.length, heartbeat: Date.now() };
+    writeTasks(tasks);
+    stopAiTimer(parentId);
+    if (parent.aiBatch.running) {
+      activeIntervals[parentId] = setInterval(() => {
+        const latestTasks = readTasks();
+        const latest = latestTasks.find(task => task.id === parentId);
+        const batch = latest?.aiBatch;
+        if (!latest || latest.status === "END" || taskBusyReason(parentId) || !batch?.running || batch.runId !== runId) {
+          stopAiTimer(parentId);
           return;
         }
-        
-        let modified = false;
-        // Find next item to fill (actually filling AI_FILLING ones)
-        let found = false;
-        for (let i = index; i < currentData.length; i++) {
-          if (currentData[i].fillStatus === 51) {
-            const d = currentData[i];
-            const analysis = buildScenarioAnalysis(scenarioForRecord(String(d.id || i)), contextFromRecord(d));
-            currentData[i] = mergeAiFillRecord(d, analysis, false).record;
-            modified = true;
-            found = true;
-            // update index to next
-            index = i + 1;
-            break;
-          }
+        const current = readDetails(parentId);
+        const id = batch.ids.find(id => !batch.completedIds.includes(id));
+        const index = current.findIndex(record => record.id === id);
+        if (index >= 0 && isEffectiveDetail(current[index])) {
+          const record = current[index];
+          const analysis = resolveTriggeredAnalysis(record);
+          const merged = mergeAiFillRecord(record, analysis, false).record;
+          // AI history is retained, but manual content and attachment lists win.
+          if (record.manuallyEdited || !aiEligible(record)) merged.evidence = record.evidence;
+          current[index] = merged;
+          writeDetails(parentId, current);
+          if (analysis.status === "error") batch.running = false;
+          else batch.completedIds.push(id!);
+        } else if (id) {
+          batch.completedIds.push(id);
         }
-        
-        if (modified) {
-          localStorage.setItem(key, JSON.stringify(currentData));
-          refreshTaskAggregate(realTaskId);
-        }
-        
-        if (!found || index >= currentData.length) {
-          clearInterval(activeIntervals[key]);
-          delete activeIntervals[key];
-        }
-      }, 500); // every 500ms fill one record
+        batch.heartbeat = Date.now();
+        if (batch.completedIds.length >= batch.ids.length) batch.running = false;
+        writeTasks(latestTasks);
+        refreshTaskAggregate(parentId);
+        if (!batch.running) stopAiTimer(parentId);
+      }, 500);
     }
+    notifyTasksUpdated();
+    return { ok: true };
   },
   runSingleAiFill: (taskId: string, recordId: string) => {
+    const busyReason = taskBusyReason(taskId);
+    if (busyReason) return { ok: false as const, reason: busyReason };
     const tasks = readTasks();
     const parentId = resolveParentId(taskId, tasks);
     const parent = tasks.find((task) => task.id === parentId);
@@ -718,44 +737,25 @@ export const mockApi = {
     const current = details[index] as any;
     const analysis = resolveTriggeredAnalysis(current);
     const merged = mergeAiFillRecord(current, analysis, false);
+    if (current.manuallyEdited || !aiEligible(current)) merged.record.evidence = current.evidence;
     details[index] = merged.record;
     writeDetails(parentId, details);
     refreshTaskAggregate(parentId);
     return { ok: true as const, record: merged.record, draftApplied: merged.draftApplied };
   },
   abortAIFill: (taskId: string) => {
-    let tasks = JSON.parse(localStorage.getItem(STORAGE_KEYS.TASKS) || "null");
-    let isSubtask = false;
-    let parentId = null;
-    if (tasks) {
-      const t = tasks.find((t: Task) => t.id === taskId);
-      if (t && t.parentId) {
-        isSubtask = true;
-        parentId = t.parentId;
-      }
-    }
-    const realTaskId = isSubtask ? parentId : taskId;
-    const key = STORAGE_KEYS.taskDetails(realTaskId);
-    
-    if (activeIntervals[key]) {
-      clearInterval(activeIntervals[key]);
-      delete activeIntervals[key];
-    }
-    
-    let data = JSON.parse(localStorage.getItem(key) || "null");
-    if (data) {
-      data = data.map((d: any) => {
-        if (d.fillStatus === 51) {
-           return { ...d, fillStatus: 52 };
-        }
-        return d;
-      });
-      localStorage.setItem(key, JSON.stringify(data));
-      window.dispatchEvent(new Event("task_updated"));
-    }
+    const tasks = readTasks();
+    const parentId = resolveParentId(taskId, tasks);
+    stopAiTimer(parentId);
+    const batch = tasks.find(task => task.id === parentId)?.aiBatch;
+    if (batch) batch.running = false;
+    writeTasks(tasks);
+    notifyTasksUpdated();
   },
   completeAIFill: () => {},
   resetData: () => {
+    Object.keys(activeIntervals).forEach(stopAiTimer);
+    readTasks().filter(task => !task.parentId && isTaskRematching(task.id)).forEach(task => setTaskRematching(task.id, false));
     const staleKeys: string[] = [];
     for (let index = 0; index < localStorage.length; index += 1) {
       const key = localStorage.key(index);
@@ -934,6 +934,7 @@ export const mockApi = {
   },
 
   updateTaskStatus: (taskId: string, status: TaskWorkflowStatus) => {
+    if (taskBusyReason(taskId)) return false;
     const tasks = readTasks();
     const index = tasks.findIndex((task) => task.id === taskId);
     if (index < 0) return;
@@ -1034,7 +1035,89 @@ export const mockApi = {
     return data;
   },
 
+  startVisitRematch: (taskId: string) => {
+    const task = readTasks().find(task => task.id === taskId);
+    const reason = taskBusyReason(taskId);
+    if (reason) return { ok: false, reason };
+    const template = mockApi.getTemplates().find(template => template.id === task?.templateId);
+    if (!task || task.parentId || task.status === "END" || template?.templateType !== "医保审核反馈") {
+      return { ok: false, reason: "当前任务不能重新匹配就诊" };
+    }
+    if (!readDetails(taskId).some(record => !record.isRemoved)) {
+      return { ok: false, reason: "当前任务暂无已导入数据，无法重新匹配就诊" };
+    }
+    mockApi.abortAIFill(taskId);
+    setTaskRematching(taskId, true);
+    return { ok: true };
+  },
+
+  completeVisitRematch: (taskId: string) => {
+    const task = readTasks().find(task => task.id === taskId);
+    if (!task || task.parentId || task.status === "END" || !isTaskRematching(taskId)) {
+      return { ok: false as const, reason: "当前任务不在重新匹配就诊状态" };
+    }
+    const template = mockApi.getTemplates().find(template => template.id === task.templateId);
+    if (template?.templateType !== "医保审核反馈") return { ok: false as const, reason: "仅医保审核反馈任务支持匹配就诊" };
+    // Same defaults as MappingConfig, which lazily initializes these keys on first visit.
+    const defaultRegular = [
+      { sourceName: "心内", targetName: "心血管内科" }, { sourceName: "神外", targetName: "神经外科" },
+      { sourceName: "普外", targetName: "普通外科" }, { sourceName: "呼吸", targetName: "呼吸内科" },
+    ];
+    const defaultSpecial = ["重症医学科", "妇产科", "儿科", "急诊医学科"].map(deptName => ({ deptName, isSpecial: true }));
+    const regular = JSON.parse(localStorage.getItem("regular_mapping_rules_v5") || "null") as Array<{ sourceName: string; targetName: string }> | null;
+    const special = JSON.parse(localStorage.getItem("special_mapping_rules_v3") || "null") as Array<{ deptName: string; isSpecial: boolean }> | null;
+    const summary: VisitRematchSummary = { total: 0, matched: 0, unmatched: 0, changedDepartments: 0, skippedTerminal: 0 };
+    const aliases: Record<string, string> = { ORDER_DEPT_NAME: "ORDER_DEPT", EXEC_DEPT_NAME: "EXECUTE_DEPT" };
+    const protectedFields = new Set(["IS_APPEAL", "APPEAL_REASON", "APPEAL_ATTACHMENT", "APPEAL_REMARK"]);
+    const next = readDetails(taskId).map((record, index) => {
+      if (record.isRemoved) return record;
+      summary.total += 1;
+      if (isTerminalDetailStatus(record.fillStatus)) {
+        summary.skippedTerminal += 1;
+        return record;
+      }
+      // Deterministic synthetic lake response: every fifth row misses; no real patient lookup.
+      const hit = index % 5 !== 4;
+      const order = index % 3 === 0 ? "重症医学科" : index % 3 === 1 ? "" : "心内";
+      const execute = "呼吸内科";
+      const doctorDepartment = "普通外科";
+      const standard: Record<string, string> = {
+        ORDER_DEPT: order, EXECUTE_DEPT: execute, ORDER_DOC_DEPT: doctorDepartment,
+        ORDER_DEPT_CODE: order === "重症医学科" ? "ICU_001" : order ? "TH_001" : "",
+        EXEC_DEPT_CODE: "TD_001", ORDER_DOC_ID: `DEMO_DOC_${index + 1}`,
+        ORDER_DOC_NAME: "演示医生", EXEC_DOC_ID: `DEMO_EXEC_${index + 1}`, EXEC_DOC_NAME: "演示医生",
+        VISIT_ID: `DEMO_VISIT_${index + 1}`, VISIT_NO: `DEMO_VISIT_${index + 1}`,
+        INOUT_NO: `DEMO_INOUT_${index + 1}`, HOSPITAL_NO: `DEMO_INOUT_${index + 1}`,
+        PATIENT_UID: `DEMO_PATIENT_${index + 1}`, ID_CARD: "演示证件（脱敏）", INSURED_NAME: `演示患者${index + 1}`,
+      };
+      if (!hit) Object.keys(standard).forEach(key => { standard[key] = ""; });
+      if (hit) summary.matched += 1;
+      else summary.unmatched += 1;
+      const source = standard.ORDER_DEPT || standard.EXECUTE_DEPT;
+      const regularTarget = (regular ?? defaultRegular).find(rule => rule.sourceName === source)?.targetName || source;
+      const useDoctor = (special ?? defaultSpecial).some(rule => rule.isSpecial && (rule.deptName === source || rule.deptName === regularTarget));
+      const department = useDoctor ? standard.ORDER_DOC_DEPT : regularTarget;
+      standard.DISPATCH_DEPT = department;
+      // Standard-table snapshot and only explicitly linked dynamic columns are updated.
+      const data = { ...record.data };
+      template.fields.forEach(field => {
+        const key = aliases[field.mappedStandardField || ""] || field.mappedStandardField;
+        if (key && key in standard && !protectedFields.has(field.name) && !field.isFeedback) data[field.name] = standard[key];
+      });
+      const changed = department !== String(record.data?.DISPATCH_DEPT || "");
+      const switched = changed ? switchDetailDepartment(record, department, false).record! : record;
+      if (changed) summary.changedDepartments += 1;
+      return { ...switched, data: { ...data, DISPATCH_DEPT: department }, manualDispatchCleared: !department,
+        standardVisit: standard, visitMatched: hit };
+    });
+    writeDetails(taskId, next);
+    refreshTaskAggregate(taskId);
+    setTaskRematching(taskId, false);
+    return { ok: true as const, summary };
+  },
+
   dispatchTask: (taskId: string) => {
+    if (taskBusyReason(taskId)) return false;
       const tasks = readTasks();
       const index = tasks.findIndex((task) => task.id === taskId);
       if (index > -1 && tasks[index].status === "CREATE") {
@@ -1048,6 +1131,8 @@ export const mockApi = {
   },
 
   reissueTask: (taskId: string) => {
+    const busyReason = taskBusyReason(taskId);
+    if (busyReason) return { ok: false as const, reason: busyReason };
     const tasks = readTasks();
     const parentId = resolveParentId(taskId, tasks);
     const parent = tasks.find((task) => task.id === parentId);
@@ -1072,6 +1157,8 @@ export const mockApi = {
   },
 
   saveTaskDetailRecord: (taskId: string, record: any) => {
+    const busyReason = taskBusyReason(taskId);
+    if (busyReason) return { ok: false as const, reason: busyReason };
     const tasks = readTasks();
     const parentId = resolveParentId(taskId, tasks);
     const parent = tasks.find((task) => task.id === parentId);
@@ -1091,6 +1178,8 @@ export const mockApi = {
   saveDetailDraft: (taskId: string, recordId: string, patch: DetailLike["data"], role?: Role) => {
     const blocked = actorBlocked(role);
     if (blocked) return { ok: false, reason: blocked };
+    const busyReason = taskBusyReason(taskId);
+    if (busyReason) return { ok: false as const, reason: busyReason };
     const tasks = readTasks();
     const parentId = resolveParentId(taskId, tasks);
     const parent = tasks.find((task) => task.id === parentId);
@@ -1107,6 +1196,8 @@ export const mockApi = {
   submitDepartmentRecords: (taskId: string, departmentNames: string[] | null, role?: Role) => {
     const blocked = actorBlocked(role);
     if (blocked) return { ok: false, reason: blocked };
+    const busyReason = taskBusyReason(taskId);
+    if (busyReason) return { ok: false as const, reason: busyReason };
     const tasks = readTasks();
     const parentId = resolveParentId(taskId, tasks);
     const parent = tasks.find((task) => task.id === parentId);
@@ -1138,6 +1229,8 @@ export const mockApi = {
   withdrawDepartmentRecords: (taskId: string, departmentNames: string[] | null, role?: Role) => {
     const blocked = actorBlocked(role);
     if (blocked) return { ok: false, reason: blocked };
+    const busyReason = taskBusyReason(taskId);
+    if (busyReason) return { ok: false as const, reason: busyReason };
     const tasks = readTasks();
     const parentId = resolveParentId(taskId, tasks);
     const parent = tasks.find((task) => task.id === parentId);
@@ -1175,6 +1268,8 @@ export const mockApi = {
     openedSnapshot?: BusinessSnapshot | null,
     reviewOpinion?: string,
   ) => {
+    const busyReason = taskBusyReason(taskId);
+    if (busyReason) return { ok: false as const, reason: busyReason };
     const tasks = readTasks();
     const parentId = resolveParentId(taskId, tasks);
     const parent = tasks.find((task) => task.id === parentId);
@@ -1202,6 +1297,8 @@ export const mockApi = {
   },
 
   switchTaskDetailDepartments: (taskId: string, updates: Array<{ id: string; department: string }>) => {
+    const busyReason = taskBusyReason(taskId);
+    if (busyReason) return { ok: false as const, reason: busyReason };
     const tasks = readTasks();
     const parentId = resolveParentId(taskId, tasks);
     const parent = tasks.find((task) => task.id === parentId);
@@ -1230,6 +1327,8 @@ export const mockApi = {
   confirmDepartmentRead: (taskId: string, departmentNames: string[] | null, role?: Role) => {
     const blocked = actorBlocked(role);
     if (blocked) return { ok: false, reason: blocked };
+    const busyReason = taskBusyReason(taskId);
+    if (busyReason) return { ok: false as const, reason: busyReason };
     const tasks = readTasks();
     const parentId = resolveParentId(taskId, tasks);
     const parent = tasks.find((task) => task.id === parentId);
@@ -1251,6 +1350,8 @@ export const mockApi = {
     return { ok: true, ended: refreshed?.status === "END" };
   },
   toggleDoNotIssue: (taskId: string, ids: string[], doNotIssue: boolean) => {
+    const busyReason = taskBusyReason(taskId);
+    if (busyReason) return { ok: false as const, reason: busyReason };
     const tasks = readTasks();
     const parentId = resolveParentId(taskId, tasks);
     const parent = tasks.find((task) => task.id === parentId);
@@ -1265,6 +1366,8 @@ export const mockApi = {
     return { ok: true };
   },
   deleteTaskDetailRecords: (taskId: string, ids: string[]) => {
+    const busyReason = taskBusyReason(taskId);
+    if (busyReason) return { ok: false as const, reason: busyReason };
     const tasks = readTasks();
     const parentId = resolveParentId(taskId, tasks);
     const parent = tasks.find((task) => task.id === parentId);
@@ -1280,6 +1383,7 @@ export const mockApi = {
   },
 
   deleteTask: (taskId: string) => {
+    if (taskBusyReason(taskId, true)) return false;
     const stored = JSON.parse(localStorage.getItem(STORAGE_KEYS.TASKS) || "null") as Task[] | null;
     if (!stored) return;
     const removedIds = new Set<string>();
@@ -1291,6 +1395,7 @@ export const mockApi = {
     collect(taskId);
     const tasks = stored.filter((task) => !removedIds.has(task.id));
     localStorage.setItem(STORAGE_KEYS.TASKS, JSON.stringify(tasks));
+    removedIds.forEach(id => setTaskRematching(id, false));
     clearTaskDeductionSources([...removedIds]);
     removedIds.forEach((id) => localStorage.removeItem(STORAGE_KEYS.taskDetails(id)));
     const records = JSON.parse(localStorage.getItem(STORAGE_KEYS.RECORDS) || "null") as ReviewRecord[] | null;
@@ -1340,6 +1445,7 @@ export const mockApi = {
   },
 
   endTask: (taskId: string) => {
+    if (taskBusyReason(taskId, true)) return false;
     const tasks = JSON.parse(localStorage.getItem(STORAGE_KEYS.TASKS) || "null") as Task[] | null;
     if (!tasks) return false;
     const stamp = new Date().toLocaleString();
@@ -1353,6 +1459,8 @@ export const mockApi = {
     });
     if (!updated) return false;
     localStorage.setItem(STORAGE_KEYS.TASKS, JSON.stringify(tasks));
+    tasks.filter(task => task.id === taskId || task.parentId === taskId)
+      .forEach(task => setTaskRematching(task.id, false));
     const ended = tasks.find((task) => task.id === taskId);
     collectDeductionsForEndedFeedbackTask(ended?.parentId || taskId);
     window.dispatchEvent(new Event("task_updated"));
