@@ -14,13 +14,12 @@ import {
   BusinessSnapshot,
   DetailLike,
   auditDetail,
-  canOverwriteByImport,
   deriveMainTaskStatus,
   deriveSubtaskStatus,
   effectiveDepartmentNames,
   isEffectiveDetail,
   isTerminalDetailStatus,
-  shouldAutoEndPublicity,
+  isPublicityComplete,
   submitDepartment,
   switchDetailDepartment,
   withdrawDepartment,
@@ -523,7 +522,9 @@ function resolveParentId(taskId: string, tasks = readTasks()): string {
   return task?.parentId || taskId;
 }
 
-function readDetails(parentId: string): DetailLike[] {
+type StoredDetail = DetailLike & { standardVisit?: Record<string, string> };
+
+function readDetails(parentId: string): StoredDetail[] {
   const stored = JSON.parse(localStorage.getItem(STORAGE_KEYS.taskDetails(parentId)) || "null");
   if (Array.isArray(stored)) return stored;
   const seeded = ALL_MOCK_DETAILS[`task_records_${parentId}`];
@@ -587,27 +588,13 @@ function refreshTaskAggregate(taskId: string) {
   const currentParent = nextTasks.find((task) => task.id === parent.id);
   if (!currentParent) return;
   if (isPublicityTask(currentParent)) {
-    const flags = names.map((name) => !!nextTasks.find((task) => task.parentId === currentParent.id && childDepartmentName(task) === name)?.readConfirmed);
-    if (shouldAutoEndPublicity(flags)) {
-      currentParent.status = "END";
-      currentParent.updateTime = stamp;
-      nextTasks.forEach((task) => {
-        if (task.parentId === currentParent.id) {
-          task.status = "END";
-          task.readConfirmed = true;
-          task.updateTime = stamp;
-        }
-      });
-    } else {
-      currentParent.status = "PUBLISH";
-      currentParent.updateTime = stamp;
-      names.forEach((name) => {
-        const child = nextTasks.find((task) => task.parentId === currentParent.id && childDepartmentName(task) === name);
-        if (!child) return;
-        child.status = child.readConfirmed ? "COMPLETE" : "FILLING";
-        child.updateTime = stamp;
-      });
-    }
+    const children = nextTasks.filter(task => task.parentId === currentParent.id);
+    children.forEach(child => {
+      child.status = child.readConfirmed ? "COMPLETE" : "FILLING";
+      child.updateTime = stamp;
+    });
+    currentParent.status = isPublicityComplete(children.map(child => !!child.readConfirmed)) ? "COMPLETE" : "PUBLISH";
+    currentParent.updateTime = stamp;
   } else {
     const subtaskStatuses = names.map((name) => {
       const deptDetails = details.filter((record) => String(record.data?.DISPATCH_DEPT ?? "").trim() === name);
@@ -657,6 +644,24 @@ export interface VisitRematchSummary {
   unmatched: number;
   changedDepartments: number;
   skippedTerminal: number;
+}
+
+function departmentResolver() {
+  // Same defaults as MappingConfig, which lazily initializes these keys on first visit.
+  const defaultRegular = [
+    { sourceName: "心内", targetName: "心血管内科" }, { sourceName: "神外", targetName: "神经外科" },
+    { sourceName: "普外", targetName: "普通外科" }, { sourceName: "呼吸", targetName: "呼吸内科" },
+  ];
+  const defaultSpecial = ["重症医学科", "妇产科", "儿科", "急诊医学科"].map(deptName => ({ deptName, isSpecial: true }));
+  const regular = JSON.parse(localStorage.getItem("regular_mapping_rules_v5") || "null") as Array<{ sourceName: string; targetName: string }> | null;
+  const special = JSON.parse(localStorage.getItem("special_mapping_rules_v3") || "null") as Array<{ deptName: string; isSpecial: boolean }> | null;
+  return (data: DetailLike["data"], snapshot?: StoredDetail["standardVisit"]) => {
+    const field = (key: string) => String(data?.[key] ?? "").trim() || snapshot?.[key]?.trim() || "";
+    const source = field("ORDER_DEPT") || field("EXECUTE_DEPT");
+    const target = (regular ?? defaultRegular).find(rule => rule.sourceName === source)?.targetName || source;
+    const useDoctor = (special ?? defaultSpecial).some(rule => rule.isSpecial && (rule.deptName === source || rule.deptName === target));
+    return useDoctor ? field("ORDER_DOC_DEPT") : target;
+  };
 }
 
 export const mockApi = {
@@ -1040,7 +1045,7 @@ export const mockApi = {
     const reason = taskBusyReason(taskId);
     if (reason) return { ok: false, reason };
     const template = mockApi.getTemplates().find(template => template.id === task?.templateId);
-    if (!task || task.parentId || task.status === "END" || template?.templateType !== "医保审核反馈") {
+    if (!task || task.parentId || !["CREATE", "PUBLISH", "SUBMITTED"].includes(task.status) || template?.templateType !== "医保审核反馈") {
       return { ok: false, reason: "当前任务不能重新匹配就诊" };
     }
     if (!readDetails(taskId).some(record => !record.isRemoved)) {
@@ -1053,19 +1058,12 @@ export const mockApi = {
 
   completeVisitRematch: (taskId: string) => {
     const task = readTasks().find(task => task.id === taskId);
-    if (!task || task.parentId || task.status === "END" || !isTaskRematching(taskId)) {
+    if (!task || task.parentId || !["CREATE", "PUBLISH", "SUBMITTED"].includes(task.status) || !isTaskRematching(taskId)) {
       return { ok: false as const, reason: "当前任务不在重新匹配就诊状态" };
     }
     const template = mockApi.getTemplates().find(template => template.id === task.templateId);
     if (template?.templateType !== "医保审核反馈") return { ok: false as const, reason: "仅医保审核反馈任务支持匹配就诊" };
-    // Same defaults as MappingConfig, which lazily initializes these keys on first visit.
-    const defaultRegular = [
-      { sourceName: "心内", targetName: "心血管内科" }, { sourceName: "神外", targetName: "神经外科" },
-      { sourceName: "普外", targetName: "普通外科" }, { sourceName: "呼吸", targetName: "呼吸内科" },
-    ];
-    const defaultSpecial = ["重症医学科", "妇产科", "儿科", "急诊医学科"].map(deptName => ({ deptName, isSpecial: true }));
-    const regular = JSON.parse(localStorage.getItem("regular_mapping_rules_v5") || "null") as Array<{ sourceName: string; targetName: string }> | null;
-    const special = JSON.parse(localStorage.getItem("special_mapping_rules_v3") || "null") as Array<{ deptName: string; isSpecial: boolean }> | null;
+    const resolveDepartment = departmentResolver();
     const summary: VisitRematchSummary = { total: 0, matched: 0, unmatched: 0, changedDepartments: 0, skippedTerminal: 0 };
     const aliases: Record<string, string> = { ORDER_DEPT_NAME: "ORDER_DEPT", EXEC_DEPT_NAME: "EXECUTE_DEPT" };
     const protectedFields = new Set(["IS_APPEAL", "APPEAL_REASON", "APPEAL_ATTACHMENT", "APPEAL_REMARK"]);
@@ -1093,10 +1091,7 @@ export const mockApi = {
       if (!hit) Object.keys(standard).forEach(key => { standard[key] = ""; });
       if (hit) summary.matched += 1;
       else summary.unmatched += 1;
-      const source = standard.ORDER_DEPT || standard.EXECUTE_DEPT;
-      const regularTarget = (regular ?? defaultRegular).find(rule => rule.sourceName === source)?.targetName || source;
-      const useDoctor = (special ?? defaultSpecial).some(rule => rule.isSpecial && (rule.deptName === source || rule.deptName === regularTarget));
-      const department = useDoctor ? standard.ORDER_DOC_DEPT : regularTarget;
+      const department = resolveDepartment(standard);
       standard.DISPATCH_DEPT = department;
       // Standard-table snapshot and only explicitly linked dynamic columns are updated.
       const data = { ...record.data };
@@ -1108,7 +1103,7 @@ export const mockApi = {
       const switched = changed ? switchDetailDepartment(record, department, false).record! : record;
       if (changed) summary.changedDepartments += 1;
       return { ...switched, data: { ...data, DISPATCH_DEPT: department }, manualDispatchCleared: !department,
-        standardVisit: standard, visitMatched: hit };
+        manualDepartmentSwitched: false, standardVisit: standard, visitMatched: hit };
     });
     writeDetails(taskId, next);
     refreshTaskAggregate(taskId);
@@ -1133,26 +1128,20 @@ export const mockApi = {
   reissueTask: (taskId: string) => {
     const busyReason = taskBusyReason(taskId);
     if (busyReason) return { ok: false as const, reason: busyReason };
-    const tasks = readTasks();
-    const parentId = resolveParentId(taskId, tasks);
-    const parent = tasks.find((task) => task.id === parentId);
-    if (!parent) return { ok: false, reason: "未找到任务" };
-    if (parent.status === "CREATE") return { ok: false, reason: "任务尚未下发" };
-    if (parent.status === "END") return { ok: false, reason: "任务已结束，不能重新下发" };
-    const rules = JSON.parse(localStorage.getItem("regular_mapping_rules_v5") || "[]") as Array<{ sourceName?: string; targetName?: string }>;
-    const details = readDetails(parentId);
-    const next = details.map((record) => {
-      if (!canOverwriteByImport(record, false)) return record;
-      const source = String(record.data?.ORDER_DEPT || record.data?.DISPATCH_DEPT || "").trim();
-      const matched = rules.find((rule) => rule.sourceName && rule.targetName && rule.sourceName === source);
-      if (!matched?.targetName || matched.targetName === record.data?.DISPATCH_DEPT) return record;
-      return {
-        ...record,
-        data: { ...(record.data ?? {}), DISPATCH_DEPT: matched.targetName },
-      };
+    const task = readTasks().find(item => item.id === taskId);
+    if (!task || task.parentId || !["PUBLISH", "SUBMITTED"].includes(task.status) ||
+        mockApi.getTemplates().find(item => item.id === task.templateId)?.templateType !== "医保审核反馈") {
+      return { ok: false, reason: "当前任务不能重新下发" };
+    }
+    const resolveDepartment = departmentResolver();
+    const next = readDetails(taskId).map(record => {
+      if (record.isRemoved || record.manualDepartmentSwitched || isTerminalDetailStatus(record.fillStatus)) return record;
+      const department = resolveDepartment(record.data, record.standardVisit);
+      if (!department.trim() || department === record.data?.DISPATCH_DEPT) return record;
+      return switchDetailDepartment(record, department, false).record!;
     });
-    writeDetails(parentId, next);
-    refreshTaskAggregate(parentId);
+    writeDetails(taskId, next);
+    refreshTaskAggregate(taskId);
     return { ok: true };
   },
 
@@ -1317,11 +1306,23 @@ export const mockApi = {
       }
       const result = switchDetailDepartment(record, update.department, parent.status === "END");
       if (!result.ok || !result.record) return { ok: false, reason: result.reason || "切换科室失败" };
-      next.push(result.record);
+      next.push({ ...result.record, manualDepartmentSwitched: true });
     }
     writeDetails(parentId, next);
     refreshTaskAggregate(parentId);
     return { ok: true };
+  },
+
+  canConfirmDepartmentRead: (task: Task, role: Role, visible: string[] | null) => {
+    if (!isPublicityTask(task) || task.status === "END" || task.status === "COMPLETE") return false;
+    if (role === "SYSTEM_ADMIN") return true;
+    if (role === "INSURANCE_ADMIN" || !visible?.length) return false;
+    const children = readTasks().filter(child => child.parentId === task.id);
+    return effectiveDepartmentNames(readDetails(task.id)).some(name =>
+      visible.includes(name) && !children.some(child =>
+        childDepartmentName(child) === name && (child.readConfirmed || child.status === "COMPLETE")
+      )
+    );
   },
 
   confirmDepartmentRead: (taskId: string, departmentNames: string[] | null, role?: Role) => {
@@ -1347,7 +1348,7 @@ export const mockApi = {
     writeTasks(tasks);
     refreshTaskAggregate(parentId);
     const refreshed = readTasks().find((task) => task.id === parentId);
-    return { ok: true, ended: refreshed?.status === "END" };
+    return { ok: true, completed: refreshed?.status === "COMPLETE", ended: false };
   },
   toggleDoNotIssue: (taskId: string, ids: string[], doNotIssue: boolean) => {
     const busyReason = taskBusyReason(taskId);

@@ -2,6 +2,8 @@
 
 本路线图将 [prototype-baseline-gaps.md](./prototype-baseline-gaps.md) 中的历史缺陷与增量需求拆分为 **5 个按依赖排序、可独立实施与提交的里程碑（M1–M5）**。所有实施工作均须遵守 [GLOSSARY.md](../../GLOSSARY.md)、[DESIGN.md](../design/DESIGN.md) 与 [PROJECT-MAP.md](../../PROJECT-MAP.md)。
 
+> 2026-12-17 修订：下文公示任务自动结束及台历联动描述仅记录历史验收口径。现行规则为全院有效科室已读后审核完成，医保管理员人工结束后台历才计为已完成。
+
 ---
 
 ## 里程碑依赖总览

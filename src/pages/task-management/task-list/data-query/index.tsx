@@ -1360,7 +1360,7 @@ export default function DataQuery() {
                     <FileText className="w-4 h-4 text-blue-600" />
                     预计下发情况
                   </h4>
-                  <Button variant="outline" size="sm" onClick={() => {
+                  <Button variant="outline" size="sm" disabled={task.status === "END"} onClick={() => {
                     setChangeDispatchData({});
                     setIsChangeDispatchModalOpen(true);
                   }}>更改下发科室</Button>
@@ -1451,17 +1451,20 @@ export default function DataQuery() {
             <div className="flex gap-2">
               <Button variant="outline" size="sm" onClick={() => setIsChangeDispatchModalOpen(false)}>取消</Button>
               <Button variant="primary" size="sm" onClick={() => {
-                if (!changeDispatchData.targetUserId || !changeDispatchData.targetCode) {
+                if (!changeDispatchData.targetUserId || !changeDispatchData.targetCode || !changeDispatchData.targetName) {
                   toast("请选择医保秘书并确认所属科室", "error");
                   return;
                 }
-                const updatedData = [...data];
-                const recordIndex = updatedData.findIndex(r => r.id === selectedRecord.id);
-                if (recordIndex !== -1) {
-                  updatedData[recordIndex] = { ...updatedData[recordIndex], DISPATCH_DEPT: changeDispatchData.targetName };
-                  setData(updatedData);
-                  setSelectedRecord({ ...selectedRecord, DISPATCH_DEPT: changeDispatchData.targetName });
+                const result = mockApi.switchTaskDetailDepartments(task.id, [
+                  { id: selectedRecord.id, department: changeDispatchData.targetName },
+                ]);
+                if (!result.ok) {
+                  toast(result.reason || "切换科室失败", "error");
+                  return;
                 }
+                fetchTaskData();
+                const updated = mockApi.getTaskDetailRecords(task.id).find(row => row.id === selectedRecord.id);
+                if (updated) setSelectedRecord(flattenDetailRow(updated));
                 setIsChangeDispatchModalOpen(false);
                 toast("修改成功", "success");
               }}>保存</Button>

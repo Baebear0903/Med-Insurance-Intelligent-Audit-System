@@ -27,6 +27,7 @@ import { Select } from "@/src/components/ui/Select";
 import { toast } from "@/src/components/ui/Toast";
 import { Modal } from "@/src/components/ui/Modal";
 import { Drawer } from "@/src/components/ui/Drawer";
+import { deriveSubtaskStatus, fillFilter, initialFillFilter, isPendingFill } from "@/src/lib/auditStateMachine";
 import { isPublicityTask, mockApi, Task, ReviewTemplate } from "@/src/lib/mockData";
 import { DEPARTMENTS, detailStatusLabel, detailStatusTone, isManagementRole, isSecretaryRole, workflowStatusLabel, workflowStatusTone } from "@/src/lib/constants";
 import { getVisibleDepartmentNames } from "@/src/lib/medicalSecretaryStore";
@@ -50,6 +51,7 @@ export function FillReportDetail() {
   const [records, setRecords] = useState<any[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [isReadOnly, setIsReadOnly] = useState(true);
+  const [canConfirmRead, setCanConfirmRead] = useState(false);
   const [assignTarget, setAssignTarget] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -80,7 +82,8 @@ export function FillReportDetail() {
   const [patient360Modal, setPatient360Modal] = useState<{ show: boolean, record: any | null }>({ show: false, record: null });
   const [rejectOpinionModal, setRejectOpinionModal] = useState<{ show: boolean, opinion: string }>({ show: false, opinion: "" });
   const [showFilter, setShowFilter] = useState(false);
-  const [filterStatus, setFilterStatus] = useState("全部"); // 全部, 已填报, 未填报
+  const [filter, setFilter] = useState(() => fillFilter(false));
+  const filterScope = useRef<string | null>(null);
   const [searchValues, setSearchValues] = useState<Record<string, string>>({});
   const [appliedSearch, setAppliedSearch] = useState<Record<string, string>>({});
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -123,7 +126,8 @@ export function FillReportDetail() {
 
   const filteredRecords = React.useMemo(() => {
     return records.filter(r => {
-      if (filterStatus && filterStatus !== "全部" && detailStatusLabel(Number(r.fillStatus)) !== filterStatus) return false;
+      if (filter.pendingOnly && !isPendingFill(r)) return false;
+      if (filter.statuses.length > 0 && !filter.statuses.includes(detailStatusLabel(Number(r.fillStatus)))) return false;
 
       return Object.entries(appliedSearch).every(([key, val]) => {
         if (!val) return true;
@@ -138,7 +142,7 @@ export function FillReportDetail() {
         return rawVal.toLowerCase().includes(strVal.toLowerCase());
       });
     });
-  }, [records, filterStatus, appliedSearch]);
+  }, [records, filter, appliedSearch]);
 
   const fetchData = React.useCallback(() => {
     if (!taskId) return;
@@ -165,11 +169,21 @@ export function FillReportDetail() {
         let detailRecords = mockApi.getTaskDetailRecords(taskId, false);
         
         // Security rule: specific departments can only see their own data
-        if (isSecretaryRole(role)) {
-          const visible = getVisibleDepartmentNames(role) ?? [];
+        const visible = isSecretaryRole(role) ? getVisibleDepartmentNames(role) ?? [] : null;
+        setCanConfirmRead(mockApi.canConfirmDepartmentRead(foundTask, role, visible));
+        if (visible) {
           detailRecords = detailRecords.filter((detail: any) => visible.includes(detail.data?.DISPATCH_DEPT));
         }
 
+        const scope = `${taskId}:${role}`;
+        if (filterScope.current !== scope) {
+          filterScope.current = scope;
+          const status = isSecretaryRole(role)
+            ? deriveSubtaskStatus(detailRecords, foundTask.status === "END")
+            : foundTask.status;
+          setFilter(initialFillFilter(isPublicityTask(foundTask) ? null : status));
+          setSelectedIds([]);
+        }
         setRecords(detailRecords);
       } else {
         toast("未找到该任务信息", "error");
@@ -434,7 +448,7 @@ export function FillReportDetail() {
       if (!taskId) return;
       const departmentNames = isSecretaryRole(role) ? getVisibleDepartmentNames(role) : null;
       const result = mockApi.confirmDepartmentRead(taskId, departmentNames, role);
-      toast(result.ok ? (result.ended ? "全部有效科室已读，任务已结束" : "确认已读成功") : (result.reason || "确认失败"), result.ok ? "success" : "error");
+      toast(result.ok ? (result.completed ? "全部有效科室已读，任务已完成（待管理员结束）" : "确认已读成功") : (result.reason || "确认失败"), result.ok ? "success" : "error");
     }
     
     setConfirmModal({ show: false, type: "", title: "", content: "" });
@@ -676,7 +690,7 @@ export function FillReportDetail() {
                 </Button>
               </>
             )}
-            {!isReadOnly && isDeductionTask && (
+            {canConfirmRead && (
               <Button onClick={() => setConfirmModal({
                 show: true,
                 type: "read",
@@ -701,25 +715,27 @@ export function FillReportDetail() {
                   <span className="text-blue-600 text-xs font-bold">已选 {selectedIds.length} 项</span>
                 </div>
               )}
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-medium text-slate-500">填报状态</span>
-                <Select
-                  value={filterStatus}
-                  onChange={(val) => setFilterStatus(val as string)}
-                  placeholder="全部"
-                  options={[
-                    { label: "全部", value: "全部" },
-                    { label: "未填报", value: "未填报" },
-                    { label: "AI填报", value: "AI填报" },
-                    { label: "已填报", value: "已填报" },
-                    { label: "待审核", value: "待审核" },
-                    { label: "审核通过", value: "审核通过" },
-                    { label: "审核变更", value: "审核变更" },
-                    { label: "已驳回", value: "已驳回" }
-                  ]}
-                  className="w-36"
-                />
-              </div>
+              {!isDeductionTask && (
+                <div className="flex items-center gap-3">
+                  <span className="text-xs font-medium text-slate-500">填报状态</span>
+                  <Select
+                    multiple
+                    allowClear
+                    value={filter.statuses}
+                    onChange={vals => setFilter(fillFilter(Array.isArray(vals) ? vals.map(String) : []))}
+                    placeholder="请选择状态"
+                    options={[0, 1, 2, 6, 3, 4, 5].map(code => ({
+                      label: detailStatusLabel(code), value: detailStatusLabel(code),
+                    }))}
+                    className="w-56"
+                  />
+                  <label className="flex items-center gap-1.5 text-sm text-slate-700 cursor-pointer whitespace-nowrap">
+                    <input type="checkbox" checked={filter.pendingOnly}
+                      onChange={event => setFilter(fillFilter(event.target.checked))} />
+                    只看待处理
+                  </label>
+                </div>
+              )}
             </div>
             
             <div className="flex items-center gap-3">
@@ -816,7 +832,7 @@ export function FillReportDetail() {
                       onClick={() => { 
                         setSearchValues({});
                         setAppliedSearch({});
-                        setFilterStatus("全部"); 
+                        setFilter(fillFilter(false));
                         toast("重置成功", "success"); 
                       }}
                     >

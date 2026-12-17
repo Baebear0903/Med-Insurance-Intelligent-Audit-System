@@ -82,7 +82,7 @@
 
 ```ts
 export type SystemRole = "SYSTEM_ADMIN" | "INSURANCE_ADMIN" | "SECRETARY_SURGERY" | "SECRETARY_INTERNAL";
-// 主任务 5 态（医保审核反馈）；公示任务全院已读后自动落 END
+// 主任务 5 态（医保审核反馈）；公示任务全院有效科室已读后转 COMPLETE，由医保管理员人工结束后转 END
 export type MainTaskStatus = "CREATE" | "PUBLISH" | "SUBMITTED" | "COMPLETE" | "END";
 // 科室子任务 5 态（动态聚合，仅计未删且非标记不下发的有效明细）
 export type SubtaskStatus = "END" | "REJECTED" | "FILLING" | "SUBMITTED" | "COMPLETE";

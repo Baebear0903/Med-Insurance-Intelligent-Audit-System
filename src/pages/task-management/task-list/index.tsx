@@ -17,7 +17,8 @@ import { setTaskParsing, useTaskParsing, taskBusyReason } from "@/src/lib/taskPa
 
 export function TaskList() {
   useTaskParsing();
-  const [isRematchModalOpen, setIsRematchModalOpen] = useState(false);
+  const [dispatchDialog, setDispatchDialog] = useState<"match" | "reissue" | null>(null);
+  const [includeRematch, setIncludeRematch] = useState(false);
   const [hoverTip, setHoverTip] = useState<{ text: string; left: number; top: number } | null>(null);
   const showHoverTip = (text: string | undefined, target: HTMLElement) => {
     if (!text) return;
@@ -240,9 +241,9 @@ export function TaskList() {
     const dispatchAction = { label: "下发", onClick: () => { setActiveTask(r); setIsDispatchModalOpen(true); } };
     const downloadDataAction = { label: "下载数据", onClick: () => handleDownloadTask(r) };
     const reissueAction = { label: "重新下发", onClick: () => {
-      const result = mockApi.reissueTask(r.id);
-      toast(result.ok ? "已按最新映射重新下发，原有填报与审核结果已保留" : (result.reason || "重新下发失败"), result.ok ? "success" : "error");
-      fetchData();
+      setActiveTask(r);
+      setIncludeRematch(false);
+      setDispatchDialog("reissue");
     } };
 
     const rematchAction = {
@@ -254,7 +255,7 @@ export function TaskList() {
           return;
         }
         setActiveTask(r);
-        setIsRematchModalOpen(true);
+        setDispatchDialog("match");
       },
     };
     const template = templates.find(t => t.id === r.templateId);
@@ -271,7 +272,7 @@ export function TaskList() {
       case "PUBLISH":
       case "SUBMITTED":
       case "COMPLETE":
-        actions.push(endTask, reissueAction);
+        actions.push(endTask);
         if (!isDispatchTemplate) {
           actions.push(intelligentFill);
         }
@@ -288,7 +289,8 @@ export function TaskList() {
 
     if (template?.templateType === "医保审核反馈" && ["CREATE", "PUBLISH", "SUBMITTED", "COMPLETE"].includes(r.status)) {
       if (!actions.includes(importRecordsAction)) actions.push(importRecordsAction);
-      actions.push(rematchAction);
+      if (r.status === "CREATE") actions.push(rematchAction);
+      if (r.status === "PUBLISH" || r.status === "SUBMITTED") actions.push(reissueAction);
     }
     const orderIndex = ["导入", "导入记录", "匹配就诊", "AI填报", "下发", "重新下发", "结束任务", "结果导入", "下载数据"];
     actions.sort((a, b) => {
@@ -550,16 +552,43 @@ export function TaskList() {
           <span className="absolute left-1/2 top-full -translate-x-1/2 border-4 border-transparent border-t-slate-800" />
         </div>
       )}
-      <Modal isOpen={isRematchModalOpen} onClose={() => setIsRematchModalOpen(false)} title="重新匹配就诊确认" width="max-w-xl"
-        footer={<><Button variant="outline" onClick={() => setIsRematchModalOpen(false)}>取消</Button><Button onClick={() => {
-          if (!activeTask) return;
-          const result = mockApi.startVisitRematch(activeTask.id);
-          toast(result.ok ? "重新匹配就诊已启动，请进入任务明细刷新查看结果" : result.reason || "启动失败", result.ok ? "info" : "error");
-          setIsRematchModalOpen(false);
+      <Modal isOpen={dispatchDialog !== null} onClose={() => setDispatchDialog(null)}
+        title={dispatchDialog === "match" ? "重新匹配就诊确认" : "重新下发确认"} width="max-w-xl"
+        footer={<><Button variant="outline" onClick={() => setDispatchDialog(null)}>取消</Button><Button onClick={() => {
+          if (!activeTask || guardTask(activeTask.id)) return;
+          if (dispatchDialog === "match" || includeRematch) {
+            const result = mockApi.startVisitRematch(activeTask.id);
+            toast(result.ok ? "重新匹配就诊已启动，请进入任务明细刷新查看结果" : result.reason || "启动失败", result.ok ? "info" : "error");
+          } else {
+            const result = mockApi.reissueTask(activeTask.id);
+            toast(result.ok ? "已按最新映射重新下发，原有填报与审核结果已保留" : result.reason || "重新下发失败", result.ok ? "success" : "error");
+          }
+          setDispatchDialog(null);
           fetchData();
-        }}>确认重新匹配</Button></>}
+        }}>{dispatchDialog === "match" ? "确认重新匹配" : "确认重新下发"}</Button></>}
       >
-        <p className="text-sm text-slate-700 leading-relaxed">确认后将重新拉取数据湖最新数据并重算下发科室，将覆盖此前通过「导入更新」或手工调整的科室信息，是否继续？</p>
+        {dispatchDialog === "reissue" && (
+          <>
+            <label className="flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
+              <input type="checkbox" checked={includeRematch} onChange={e => setIncludeRematch(e.target.checked)} />
+              同时重新匹配就诊数据
+            </label>
+            {includeRematch ? (
+              <p className="mt-3 rounded-md border border-amber-200 bg-amber-50/80 px-3 py-2.5 text-sm text-slate-700 leading-relaxed">
+                将重新拉取数据湖最新数据并重算下发科室，<strong className="text-amber-700">将覆盖此前通过「导入更新」或手工调整的科室信息</strong>，是否继续？
+              </p>
+            ) : (
+              <p className="mt-3 rounded-md border border-blue-200 bg-blue-50/70 px-3 py-2.5 text-sm text-slate-700 leading-relaxed">
+                确认后将按照最新的映射配置重新下发，保留已有填报、审核结果及手工切换的科室，是否继续？
+              </p>
+            )}
+          </>
+        )}
+        {dispatchDialog === "match" && (
+          <p className="mt-3 text-sm text-slate-700 leading-relaxed">
+            确认后将重新拉取数据湖最新数据并重算下发科室，<strong className="text-amber-700">将覆盖此前通过「导入更新」或手工调整的科室信息</strong>，是否继续？
+          </p>
+        )}
       </Modal>
       <div className="bg-white rounded-lg shadow-sm border border-slate-200 p-5 flex flex-col h-full">
         {/* Toolbar Top */}

@@ -194,7 +194,7 @@ export function TaskFillReport() {
       toast(result.ok ? "提交成功" : (result.reason || "提交失败"), result.ok ? "success" : "error");
     } else if (confirmModal.type === "read") {
       const result = mockApi.confirmDepartmentRead(confirmModal.taskId, departmentNames, role);
-      toast(result.ok ? (result.ended ? "全部有效科室已读，任务已结束" : "确认已读成功") : (result.reason || "确认失败"), result.ok ? "success" : "error");
+      toast(result.ok ? (result.completed ? "全部有效科室已读，任务已完成（待管理员结束）" : "确认已读成功") : (result.reason || "确认失败"), result.ok ? "success" : "error");
     } else if (confirmModal.type === "withdraw") {
       if (target && isPublicityTask(target)) {
         toast("公示任务不支持撤回", "info");

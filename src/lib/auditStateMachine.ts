@@ -26,6 +26,7 @@ export interface DetailLike {
   isAiFilled?: boolean;
   manuallyEdited?: boolean;
   manualDispatchCleared?: boolean;
+  manualDepartmentSwitched?: boolean;
   reviewOpinion?: string;
   evidence?: string[];
   data?: {
@@ -338,6 +339,25 @@ export function applyImportedContent<T extends DetailLike>(
   return { ok: true, record: withStatus(next, filled) };
 }
 
-export function shouldAutoEndPublicity(readFlags: boolean[]): boolean {
+export function isPublicityComplete(readFlags: boolean[]): boolean {
   return readFlags.length > 0 && readFlags.every(Boolean);
+}
+
+export interface FillFilterState {
+  statuses: string[];
+  pendingOnly: boolean;
+}
+
+export function fillFilter(choice: boolean | string[]): FillFilterState {
+  return typeof choice === "boolean"
+    ? { statuses: [], pendingOnly: choice }
+    : { statuses: choice.filter(Boolean), pendingOnly: false };
+}
+
+export function initialFillFilter(status: string | null): FillFilterState {
+  return fillFilter(status === "FILLING" || status === "PUBLISH" || status === "REJECTED");
+}
+
+export function isPendingFill(record: DetailLike) {
+  return isEffectiveDetail(record) && [0, 1, 2, 5].includes(Number(record.fillStatus));
 }

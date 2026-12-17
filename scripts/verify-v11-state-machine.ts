@@ -8,7 +8,7 @@ import {
   effectiveDepartmentNames,
   isDetailFillComplete,
   saveDraft,
-  shouldAutoEndPublicity,
+  isPublicityComplete,
   submitDepartment,
   switchDetailDepartment,
   withdrawDepartment,
@@ -156,10 +156,10 @@ const after = [afterSwitch.record!, before[1]];
 assert(afterSwitch.ok === true && !effectiveDepartmentNames(after).includes("外科"), "有效明细被切走后原科室退出子任务集合");
 assert(deriveSubtaskStatus(after.filter((record) => record.data?.DISPATCH_DEPT === "外科"), false) === null, "空科室不判审核完成");
 
-console.log("6. 公示任务自动结束");
-assert(shouldAutoEndPublicity([true, true]) === true, "全部有效科室已读后自动结束");
-assert(shouldAutoEndPublicity([true, false]) === false, "仍有未读科室时不结束");
-assert(shouldAutoEndPublicity([]) === false, "没有有效科室时不自动结束");
+console.log("6. 公示任务审核完成后由管理员人工结束");
+assert(isPublicityComplete([true, true]) === true, "全部有效科室已读后达成审核完成，待管理员结束");
+assert(isPublicityComplete([true, false]) === false, "仍有未读科室时未完成");
+assert(isPublicityComplete([]) === false, "没有有效科室时未完成");
 
 if (failed > 0) {
   console.error(`未通过 ${failed} 项`);
